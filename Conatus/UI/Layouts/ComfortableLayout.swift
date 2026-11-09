@@ -47,6 +47,7 @@ struct ComfortableLayout: View {
                     SearchResults(query: query, onProject: { open(.project($0), in: .search) }, onLabel: { open(.label($0), in: .search) })
                         .navigationTitle("Search")
                         .searchable(text: $query, prompt: "Tasks, projects and labels")
+                        .toolbar { settingsButton }
                         .navigationDestination(for: Page.self) { page($0).modifier(LayoutChrome()) }
                         .modifier(LayoutChrome())
                 }

@@ -53,7 +53,7 @@ xcodebuild -project Conatus.xcodeproj -scheme Conatus -destination 'platform=iOS
 A debug build also takes two launch arguments, for checking screens from the command line:
 
 - `-ThemeGallery` shows every colour, type style and button on one screen.
-- `-Snapshot <name>` saves the window to `<name>.png` in the app's Documents folder after two seconds. This works even when the simulator isn't drawing to a display.
+- `-Snapshot <name>` saves the window to `<name>.png` in the app's Documents folder after two seconds. This works even when the simulator isn't drawing to a display. Add `-SnapshotDelay <seconds>` to wait longer, for example to open a link with `xcrun simctl openurl booted com.useconatus.app:/project/<id>` first.
 
 ## Conventions
 

@@ -93,11 +93,7 @@ struct CompactLayout: View {
                 .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton(QuickAddTarget(into: "Inbox")) }
         case let .project(id):
             ListPage(page: .project(id))
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { path.append("search") } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("Search")
-                    }
-                }
+                .toolbar { headerTools(count: nil) }
         }
     }
 
