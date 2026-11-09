@@ -1,0 +1,206 @@
+import ConatusKit
+import SwiftUI
+
+/// How the layout on screen draws a task row and what tapping it does.
+enum RowStyle {
+    /// Comfortable: roomy rows, the project on the right, details in a sheet.
+    case comfortable
+    /// Compact: one line per task, the date down the right edge, details opening in place.
+    case compact
+    /// Web: rows like the web app's, the project in the details line, a menu button, details on a page.
+    case web
+}
+
+extension EnvironmentValues {
+    @Entry var rowStyle: RowStyle = .comfortable
+}
+
+/// The one task whose details are open in place, in Compact. Opening another closes it.
+@MainActor @Observable
+final class InlineDetails {
+    var expanded: String?
+
+    func toggle(_ id: String) {
+        withAnimation(.snappy) { expanded = expanded == id ? nil : id }
+    }
+}
+
+/// Compact's row: one line, the date and repeat down the right edge in tabular figures.
+struct CompactRowView: View {
+    let row: TaskRow
+    let today: LocalDate
+    var depth = 0
+    var selected = false
+    var onToggle: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TaskCheckbox(priority: row.priority, checked: row.done, title: row.title, onToggle: onToggle)
+                .padding(.leading, CGFloat(depth) * 22)
+            Text(row.title)
+                .textStyle(.bodyMedium)
+                .foregroundStyle(row.done ? Palette.muted : Palette.onSurface)
+                .strikethrough(row.done, color: Palette.muted)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                if row.sync != .synced { Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.error) }
+                if row.subtasksTotal > 0 {
+                    Label("\(row.subtasksDone)/\(row.subtasksTotal)", systemImage: "checklist")
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(Palette.muted)
+                }
+                if let due = row.due {
+                    let color = DueText.color(due, today: today)
+                    if row.recurring { Image(systemName: "repeat").foregroundStyle(color) }
+                    Text(compactDue(due)).foregroundStyle(color)
+                }
+            }
+            .font(.conatus(.labelSmall))
+            .monospacedDigit()
+            .padding(.leading, 8)
+            if selected {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.primary).padding(.leading, 8)
+            }
+        }
+        .padding(.trailing, 16)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(DueText.spoken(row, today: today))
+    }
+
+    /// Today's tasks show just their time; others their short date and time.
+    private func compactDue(_ due: LocalDate) -> String {
+        let time = row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) }
+        if due == today, let time { return time }
+        return [shortDueLabel(due, today: today), time].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// The Web row: the web app's row, with the project at the end of the details line and a menu.
+struct WebRowView: View {
+    let row: TaskRow
+    let today: LocalDate
+    var showProject = true
+    var depth = 0
+    var selected = false
+    var onToggle: (Bool) -> Void
+    var menu: () -> AnyView
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            TaskCheckbox(priority: row.priority, checked: row.done, title: row.title, onToggle: onToggle)
+                .padding(.leading, CGFloat(depth) * 24)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.title)
+                    .textStyle(.bodyLarge)
+                    .foregroundStyle(row.done ? Palette.muted : Palette.onSurface)
+                    .strikethrough(row.done, color: Palette.muted)
+                    .lineLimit(2)
+                if !row.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(row.description).textStyle(.bodySmall).foregroundStyle(Palette.muted).lineLimit(1).padding(.top, 1)
+                }
+                TaskMeta(row: row, today: today, showProject: showProject)
+            }
+            .padding(.top, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(DueText.spoken(row, today: today))
+            if selected {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(Palette.primary).padding(.top, 12)
+            } else {
+                menu().padding(.top, 2)
+            }
+        }
+        .padding(.trailing, 8)
+        .padding(.bottom, 8)
+        .frame(minHeight: 56, alignment: .top)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Compact's details, opened in place under the row: the description, each property as a label
+/// and value that opens its editor, sub-tasks, and the actions.
+struct InlineTaskDetails: View {
+    let taskId: String
+
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @Environment(InlineDetails.self) private var inline
+    @State private var detail: TaskDetail?
+    @State private var editor: TaskEditor?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let detail {
+                let row = detail.row
+                let today = model.today
+                if !row.description.isEmpty {
+                    Text(row.description).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    field("Date", row.due.map { dueLabel($0, today: today) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)
+                    field("Time", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) } ?? "No time", .time)
+                    field("Repeats", detail.task.recurrence ?? "Doesn't repeat", .repeats)
+                    field("Deadline", row.deadline.map { dueLabel($0, today: today) } ?? "No deadline", .deadline)
+                    field("Labels", row.labels.isEmpty ? "No labels" : row.labels.map(\.name).joined(separator: ", "), .labels)
+                    field("Project", row.project?.name ?? "", .move)
+                    field("Reminders", detail.reminders.isEmpty ? "No reminders" : "\(detail.reminders.count)", .reminders)
+                }
+                ForEach(detail.subtasks) { sub in
+                    HStack(spacing: 0) {
+                        TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title) { on in
+                            if on { TaskActions(model).complete(sub.id) } else { TaskActions(model).reopen(sub.id) }
+                        }
+                        Text(sub.title).textStyle(.bodySmall).foregroundStyle(sub.done ? Palette.muted : Palette.onSurface)
+                    }
+                }
+                HStack(spacing: 8) {
+                    small(row.done ? "Reopen" : "Complete", symbol: row.done ? "arrow.uturn.backward" : "checkmark") {
+                        if row.done { TaskActions(model).reopen(taskId) } else { TaskActions(model).complete(taskId); inline.expanded = nil }
+                    }
+                    small("Reschedule", symbol: "calendar") { router.open(.reschedule([taskId])) }
+                    small("Details", symbol: "arrow.up.left.and.arrow.down.right") { router.open(.task(taskId)) }
+                    small("Delete", symbol: "trash", tint: Palette.error) {
+                        TaskActions(model).delete(taskId)
+                        inline.expanded = nil
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(.leading, 48)
+        .padding(.trailing, 16)
+        .padding(.bottom, 12)
+        .observing(model.db, id: taskId, { [taskId] db in try TaskDetail.fetch(db, taskId: taskId) }) { detail = $0 }
+        .sheet(item: $editor) { editor in
+            if let detail { TaskEditorSheet(editor: editor, detail: detail) }
+        }
+    }
+
+    private func field(_ label: String, _ value: String, color: Color? = nil, _ editor: TaskEditor) -> some View {
+        Button { self.editor = editor } label: {
+            HStack {
+                Text(label).textStyle(.labelMedium).foregroundStyle(Palette.onSurfaceVariant).frame(width: 84, alignment: .leading)
+                Text(value).textStyle(.bodySmall).foregroundStyle(color ?? Palette.onSurface).lineLimit(1)
+                Spacer()
+            }
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func small(_ title: String, symbol: String, tint: Color = Palette.onSurface, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 34)
+                .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(Palette.outlineVariant))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+}

@@ -1,0 +1,147 @@
+import ConatusKit
+import GRDB
+import SwiftUI
+import UIKit
+
+@main
+struct ConatusApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model = AppModel()
+
+    init() {
+        Self.styleNavigationBars()
+        #if DEBUG
+        DebugSnapshot.scheduleIfRequested()
+        #endif
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .onOpenURL { url in
+                    if let link = AppLink.parse(url: url) { model.link = link }
+                }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                NotificationCenter.default.post(name: Database.resumeNotification, object: nil)
+                model.becameActive()
+            case .background:
+                BackgroundSync.schedule()
+                // A lock held in the shared container when the app is suspended gets it killed.
+                NotificationCenter.default.post(name: Database.suspendNotification, object: nil)
+            default:
+                break
+            }
+        }
+    }
+
+    /// Navigation titles in Hanken Grotesk, as on Android and the web.
+    private static func styleNavigationBars() {
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: HankenGrotesk.uiFont(size: 34, weight: .semibold))
+        let inline = UIFontMetrics(forTextStyle: .headline).scaledFont(for: HankenGrotesk.uiFont(size: 17, weight: .semibold))
+        let appearance = UINavigationBar.appearance()
+        appearance.largeTitleTextAttributes = [.font: large]
+        appearance.titleTextAttributes = [.font: inline]
+    }
+}
+
+/// App launch: notification buttons, background refresh and Home Screen quick actions.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AppContainer.shared.reminders.registerCategories()
+        BackgroundSync.register()
+        QuickActions.publish()
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let shortcut = options.shortcutItem { QuickActions.pending = QuickActions.link(for: shortcut) }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+}
+
+/// Home Screen quick actions while the app is already running.
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem) async -> Bool {
+        guard let link = QuickActions.link(for: shortcutItem) else { return false }
+        NotificationCenter.default.post(name: QuickActions.didRequest, object: nil, userInfo: ["link": link.url])
+        return true
+    }
+}
+
+/// Decides what the window shows: the welcome and sign-in screens, or the layout.
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        content
+            .preferredColorScheme(model.appearance.theme.colorScheme)
+            .tint(Palette.primary)
+            .onReceive(NotificationCenter.default.publisher(for: QuickActions.didRequest)) { note in
+                if let url = note.userInfo?["link"] as? URL { model.link = AppLink.parse(url: url) }
+            }
+            .onAppear {
+                if let pending = QuickActions.pending {
+                    QuickActions.pending = nil
+                    model.link = pending
+                }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ThemeGallery") {
+            ThemeGallery()
+        } else {
+            screens
+        }
+        #else
+        screens
+        #endif
+    }
+
+    @ViewBuilder private var screens: some View {
+        switch model.session {
+        case .noServer:
+            if model.connecting {
+                ServerView(previous: nil) { model.connecting = false }
+            } else {
+                WelcomeView(onLocal: { Task { try? await model.container.session.useLocally() } }, onConnect: { model.connecting = true })
+            }
+        case .local:
+            if model.connecting {
+                ServerView(previous: nil) { model.connecting = false }
+            } else {
+                MainView()
+            }
+        case let .signedOut(server, notice):
+            SignInView(serverURL: server, notice: notice)
+        case .signedIn:
+            MainView().modifier(UnsentAlert())
+        }
+    }
+}
+
+/// The task screens, in the layout chosen in Settings.
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Group {
+            switch model.appearance.layout {
+            case .thumb: ComfortableLayout()
+            case .index: CompactLayout()
+            case .parity: WebLayout()
+            }
+        }
+        .sheet(isPresented: $model.showingSettings) { SettingsView() }
+        .task { await model.container.scheduler.now() }
+    }
+}

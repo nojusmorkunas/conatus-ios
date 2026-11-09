@@ -1,0 +1,181 @@
+# XcodeGen spec. Run `xcodegen` after adding a target or changing settings; the generated
+# Conatus.xcodeproj isn't checked in. New files inside a target's folder are picked up on the
+# next `xcodegen` run.
+name: Conatus
+
+options:
+  bundleIdPrefix: com.useconatus
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    # Signing: the simulator needs none. For a phone, set your team in Xcode or here.
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+
+packages:
+  ConatusKit:
+    path: ConatusKit
+
+targets:
+  Conatus:
+    type: application
+    platform: iOS
+    sources:
+      - path: Conatus
+      - path: Shared
+    dependencies:
+      - package: ConatusKit
+      - target: ConatusWidgets
+      - target: ConatusShare
+    entitlements:
+      path: Conatus/Resources/Conatus.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.useconatus.app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.useconatus.app
+        PRODUCT_NAME: Conatus
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # Screens and their models run on the main actor unless they say otherwise.
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    info:
+      path: Conatus/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Conatus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.productivity
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIAppFonts:
+          - HankenGrotesk.ttf
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # The browser sign-in comes back to com.useconatus.app:/auth, and the app's own links
+        # (notifications, the widget) use the same scheme.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.useconatus.app
+            CFBundleURLSchemes:
+              - com.useconatus.app
+        # Plain http only to a server on the local network, as on Android: everything else needs HTTPS.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Conatus connects to your Conatus server when it's on your local network.
+        # Background refresh: sync and rebuild reminders now and then while the app is closed.
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.useconatus.app.refresh
+
+  # The Today widget and the Control Center "Add task" button.
+  ConatusWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ConatusWidgets
+      - path: Shared
+        excludes:
+          - Components/QuickAddField.swift
+      - path: Conatus/Resources/Fonts/HankenGrotesk.ttf
+        buildPhase: resources
+    dependencies:
+      - package: ConatusKit
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: ConatusWidgets/ConatusWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.useconatus.app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.useconatus.app.widgets
+        PRODUCT_NAME: ConatusWidgets
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SKIP_INSTALL: YES
+    info:
+      path: ConatusWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Conatus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - HankenGrotesk.ttf
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  # Text and links shared from other apps become tasks.
+  ConatusShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ConatusShare
+      - path: Shared
+        excludes:
+          - Intents/SharedIntents.swift
+      - path: Conatus/Resources/Fonts/HankenGrotesk.ttf
+        buildPhase: resources
+    dependencies:
+      - package: ConatusKit
+    entitlements:
+      path: ConatusShare/ConatusShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.useconatus.app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.useconatus.app.share
+        PRODUCT_NAME: ConatusShare
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SKIP_INSTALL: YES
+    info:
+      path: ConatusShare/Info.plist
+      properties:
+        CFBundleDisplayName: Conatus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - HankenGrotesk.ttf
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+
+schemes:
+  Conatus:
+    build:
+      targets:
+        Conatus: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - package: ConatusKit/ConatusKitTests
+    archive:
+      config: Release

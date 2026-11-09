@@ -1,0 +1,48 @@
+import AppIntents
+import ConatusKit
+import Foundation
+
+/// "Add a task in Conatus": quick add from Siri, Shortcuts and Spotlight. The text is read as quick
+/// add reads it, so dates, #project, @label and p1 to p4 work here too.
+struct AddTaskIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add task"
+    static let description = IntentDescription("Adds a task to Conatus. Dates, repeats, #project, @label and p1 to p4 are read from the text.")
+
+    @Parameter(title: "Task", requestValueDialog: "What's the task?") var text: String
+
+    static var parameterSummary: some ParameterSummary { Summary("Add \(\.$text) to Conatus") }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let container = AppContainer.shared
+        let task = try await container.writes.quickAdd(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        await container.reminders.reschedule()
+        let place: String
+        if let date = task.dueDate.flatMap(LocalDate.init(iso:)) {
+            place = "for \(dueLabel(date, today: container.store.today()))"
+        } else {
+            let project = try? await container.db.read { try $0.projects.get(task.projectId) }
+            place = "to \(project?.name ?? "the Inbox")"
+        }
+        return .result(dialog: "Added “\(task.content)” \(place).")
+    }
+}
+
+/// The phrases Siri and Spotlight know without setup.
+struct ConatusShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: AddTaskIntent(),
+            phrases: ["Add a task in \(.applicationName)", "Add a task to \(.applicationName)", "New \(.applicationName) task"],
+            shortTitle: "Add task",
+            systemImageName: "plus.circle"
+        )
+        AppShortcut(
+            intent: OpenQuickAddIntent(),
+            phrases: ["Open quick add in \(.applicationName)"],
+            shortTitle: "Quick add",
+            systemImageName: "square.and.pencil"
+        )
+    }
+}

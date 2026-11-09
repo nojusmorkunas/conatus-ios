@@ -1,0 +1,146 @@
+import Foundation
+
+/// Choosing a server, signing in and out, as Android's SessionRepository. Methods return an error
+/// message for the screen, or nil on success.
+public final class SessionRepository: Sendable {
+    private let store: SettingsStore
+    private let db: ConatusDatabase
+    private let apiFor: @Sendable (URL) -> ConatusAPI
+    /// What the server shows on its "Sign in on …?" page and in its list of API tokens.
+    private let deviceName: String
+    /// Runs before the token is revoked at sign-out, to stop the server waking this phone.
+    private let beforeSignOut: @Sendable (ConatusAPI) async -> Void
+    /// Runs once a sign-in is stored, to schedule background sync and the first sync.
+    private let afterSignIn: @Sendable () async -> Void
+
+    public init(
+        store: SettingsStore, db: ConatusDatabase, deviceName: String, apiFor: @escaping @Sendable (URL) -> ConatusAPI,
+        beforeSignOut: @escaping @Sendable (ConatusAPI) async -> Void = { _ in }, afterSignIn: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.store = store
+        self.db = db
+        self.deviceName = deviceName
+        self.apiFor = apiFor
+        self.beforeSignOut = beforeSignOut
+        self.afterSignIn = afterSignIn
+    }
+
+    public func forgetServer() { store.forgetServer() }
+
+    /// Starts using the app without a server, with an Inbox of its own.
+    public func useLocally() async throws {
+        try await db.write { _ = try $0.inbox() }
+        store.useLocally()
+    }
+
+    public func chooseServer(_ input: String) async -> String? {
+        guard let url = normalizeServerURL(input) else { return "That isn't a web address. Try something like conatus.example.com." }
+        do {
+            let health = try await apiFor(url).health()
+            guard health.status == "ok" else { return "The server answered, but says it isn't ready. Try again in a moment." }
+            store.setServer(url.absoluteString)
+            return nil
+        } catch let error as HTTPError {
+            switch error.status {
+            case 404: return "There's no Conatus server at that address."
+            case 503: return "The server is running, but can't reach its database. Try again in a moment."
+            default: return apiProblem(from: error).message
+            }
+        } catch is DecodingError {
+            return "There's no Conatus server at that address."
+        } catch {
+            return apiProblem(from: error).message
+        }
+    }
+
+    public func signInWithPassword(username: String, password: String) async -> String? {
+        await attempt {
+            let token = try await self.api().deviceToken(username: username.trimmingCharacters(in: .whitespaces), password: password, deviceName: self.deviceName).token
+            try await self.finishSignIn(token)
+        }
+    }
+
+    /// The page to open in the browser sheet. The verifier waits in the settings in case the app is stopped meanwhile.
+    public func browserSignInURL() -> URL? {
+        guard let server = store.serverURL, var components = URLComponents(string: server + "device-login") else { return nil }
+        let verifier = PKCE.verifier()
+        store.setPkceVerifier(verifier)
+        components.queryItems = [URLQueryItem(name: "device", value: deviceName), URLQueryItem(name: "challenge", value: PKCE.challenge(verifier))]
+        return components.url
+    }
+
+    /// Handles com.useconatus.app:/auth?code=… (or ?error=…) coming back from the browser.
+    public func finishBrowserSignIn(_ redirect: URL) async -> String? {
+        let query = URLComponents(url: redirect, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if query.contains(where: { $0.name == "error" }) {
+            store.setPkceVerifier(nil)
+            return "Sign-in was cancelled in the browser."
+        }
+        guard let code = query.first(where: { $0.name == "code" })?.value else { return "The browser didn't send a sign-in code. Try again." }
+        guard let verifier = store.pkceVerifier else { return "That sign-in link has already been used. Start again from the app." }
+        return await attempt {
+            let token = try await self.api().deviceToken(code: code, codeVerifier: verifier).token
+            try await self.finishSignIn(token)
+        }
+    }
+
+    /// [notice] says why, when the server ended the sign-in. Signing out yourself also revokes the token there.
+    public func signOut(notice: String? = nil) async {
+        var revoked = notice != nil
+        if notice == nil, let token = store.token(), let api = try? api() {
+            // Before the revoke, so the server stops waking this phone even if the revoke doesn't get through.
+            await beforeSignOut(api)
+            // Offline, or on a server before 1.3.3, this fails and the token stays valid.
+            revoked = (try? await withTimeout(seconds: 5) { try await api.revokeDeviceToken(token) }) != nil
+        } else if store.token() == nil {
+            revoked = true
+        }
+        try? await db.clearAllTables()
+        store.signOut(notice: notice ?? (revoked ? nil : "The server didn't confirm the sign-out, so this iPhone stays listed under API tokens on the web until you revoke it there."))
+    }
+
+    private func finishSignIn(_ token: String) async throws {
+        let me = try await api().context(token: token).user
+        store.signIn(token: token, username: me.username, name: me.name, timezone: me.timezone)
+        store.updateUser(me)
+        await afterSignIn()
+    }
+
+    private func api() throws -> ConatusAPI {
+        guard let server = store.serverURL, let url = URL(string: server) else { throw ApiProblem.offline("No server is chosen.") }
+        return apiFor(url)
+    }
+
+    private func attempt(_ block: @escaping @Sendable () async throws -> Void) async -> String? {
+        do {
+            try await block()
+            return nil
+        } catch {
+            let problem = apiProblem(from: error)
+            if case let .unauthorized(message) = problem {
+                switch message {
+                case "Invalid credentials": return "That username and password don't match."
+                case "Invalid or expired code": return "That sign-in link expired. Start again from the app."
+                default: return message
+                }
+            }
+            return problem.message
+        }
+    }
+}
+
+struct TimeoutError: Error {}
+
+/// Runs [operation], giving up after [seconds].
+func withTimeout<T: Sendable>(seconds: Double, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(for: .seconds(seconds))
+            throw TimeoutError()
+        }
+        let result = try await group.next()!
+        group.cancelAll()
+        return result
+    }
+}

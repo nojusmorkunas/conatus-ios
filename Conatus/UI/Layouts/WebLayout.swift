@@ -1,0 +1,222 @@
+import ConatusKit
+import SwiftUI
+
+/// The Web layout (Parity on Android): the web app on a phone, with a sidebar like its own (a
+/// real sidebar on iPad, a list to go back to on iPhone), a + button for quick add, and each task's
+/// details on a page of their own.
+struct WebLayout: View {
+    enum Place: Hashable {
+        case today, upcoming, search, completed, trash
+        case project(String)
+        case label(String)
+    }
+
+    /// A task's details pushed as a page.
+    struct TaskPage: Hashable { let id: String }
+
+    @Environment(AppModel.self) private var model
+    @State private var router = Router()
+    @State private var place: Place? = .today
+    @State private var path = NavigationPath()
+    @State private var column = NavigationSplitViewColumn.detail
+    @State private var lookups: RowLookups?
+    @State private var todayCount = 0
+    @State private var calendar = false
+
+    var body: some View {
+        NavigationSplitView(preferredCompactColumn: $column) {
+            sidebar
+                .navigationTitle("Conatus")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { model.showingSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                    }
+                }
+        } detail: {
+            NavigationStack(path: $path) {
+                detail
+                    .navigationDestination(for: TaskPage.self) { page in
+                        TaskDetailView(taskId: page.id, inSheet: false).modifier(LayoutChrome())
+                    }
+                    .navigationDestination(for: Page.self) { page in
+                        Group {
+                            switch page {
+                            case .project, .label: ListPage(page: page, showsAddButton: false)
+                            case .completed: CompletedList()
+                            case .trash: TrashList()
+                            }
+                        }
+                        .modifier(LayoutChrome())
+                    }
+                    .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+                        if !model.selection.active {
+                            AddButton { router.open(.quickAdd(addTarget)) }.padding(.trailing, 20).padding(.bottom, 12)
+                        }
+                    }
+                    .modifier(LayoutChrome())
+            }
+        }
+        .tint(Palette.primary)
+        .environment(\.rowStyle, .web)
+        .environment(router)
+        .modifier(LayoutSheets(router: router) { go(to: place(for: $0)) })
+        .onAppear {
+            router.openTask = { id in path.append(TaskPage(id: id)) }
+            switch model.appearance.start {
+            case .today: place = .today
+            case .upcoming: place = .upcoming
+            case .inbox: if let inbox = lookups?.projects.first(where: \.isInbox) { place = .project(inbox.id) }
+            }
+        }
+        .onChange(of: place) {
+            path = NavigationPath()
+            model.selection.clear()
+        }
+        .onChange(of: model.link, initial: true) { _, link in follow(link) }
+        .observing(model.db, id: model.today, { [today = model.today] db in
+            (try RowLookups.fetch(db), try db.tasks.dueBy(today.iso).count)
+        }) { value in
+            lookups = value.0
+            todayCount = value.1
+        }
+    }
+
+    // MARK: Sidebar
+
+    private var sidebar: some View {
+        List(selection: $place) {
+            Section {
+                item(.today, "Today", symbol: "sun.max", count: todayCount)
+                item(.upcoming, "Upcoming", symbol: "calendar")
+                item(.search, "Search", symbol: "magnifyingglass")
+                item(.completed, "Completed", symbol: "checkmark.circle")
+                item(.trash, "Trash", symbol: "trash")
+            }
+            if let lookups {
+                let favourites = lookups.projects.filter { $0.isFavorite }
+                if !favourites.isEmpty {
+                    Section("Favourites") {
+                        ForEach(favourites) { project in projectItem(project, depth: 0) }
+                    }
+                }
+                Section {
+                    ForEach(lookups.projects.inTreeOrder(), id: \.project.id) { project, depth in projectItem(project, depth: depth) }
+                } header: {
+                    heading("Projects", add: "New project") { router.open(.newProject) }
+                }
+                Section {
+                    ForEach(lookups.labels) { label in
+                        Label {
+                            Text(label.name).textStyle(.bodyMedium)
+                        } icon: {
+                            Image(systemName: "tag").foregroundStyle(Hue(name: label.color).dot)
+                        }
+                        .tag(Place.label(label.id))
+                    }
+                } header: {
+                    heading("Labels", add: "New label") { router.open(.newLabel) }
+                }
+                Section {
+                    Button { router.open(.archivedProjects) } label: {
+                        Label("Archived projects", systemImage: "archivebox").textStyle(.bodyMedium).foregroundStyle(Palette.onSurface)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    private func item(_ value: Place, _ title: String, symbol: String, count: Int? = nil) -> some View {
+        HStack {
+            Label(title, systemImage: symbol).textStyle(.bodyMedium)
+            Spacer()
+            if let count, count > 0 { Text("\(count)").font(.conatus(.labelMedium)).foregroundStyle(Palette.onSurfaceVariant) }
+        }
+        .tag(value)
+    }
+
+    private func projectItem(_ project: ProjectItem, depth: Int) -> some View {
+        HStack(spacing: 10) {
+            ProjectIcon(project: project, size: 15)
+            Text(project.name).textStyle(.bodyMedium).lineLimit(1)
+            Spacer()
+            if project.open > 0 { Text("\(project.open)").font(.conatus(.labelMedium)).foregroundStyle(Palette.onSurfaceVariant) }
+        }
+        .padding(.leading, CGFloat(depth) * 16)
+        .tag(Place.project(project.id))
+    }
+
+    private func heading(_ title: String, add: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button(action: action) { Image(systemName: "plus") }.accessibilityLabel(add)
+        }
+    }
+
+    // MARK: Main area
+
+    @ViewBuilder private var detail: some View {
+        switch place ?? .today {
+        case .today:
+            TodayList().navigationTitle("Today").navigationBarTitleDisplayMode(.large)
+        case .upcoming:
+            UpcomingList(calendar: $calendar)
+                .navigationTitle("Upcoming")
+                .navigationBarTitleDisplayMode(.large)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { calendar.toggle() } label: { Image(systemName: calendar ? "list.bullet" : "calendar") }
+                            .accessibilityLabel(calendar ? "Show as a list" : "Show the calendar")
+                    }
+                }
+        case .search:
+            SearchPage { go(to: .project($0)) } onLabel: { go(to: .label($0)) }
+        case .completed:
+            CompletedList().navigationBarTitleDisplayMode(.large)
+        case .trash:
+            TrashList().navigationBarTitleDisplayMode(.large)
+        case let .project(id):
+            ListPage(page: .project(id), showsAddButton: false).id(id)
+        case let .label(id):
+            ListPage(page: .label(id), showsAddButton: false).id(id)
+        }
+    }
+
+    /// Quick add puts a task in the project on screen, else the Inbox (or what its text names).
+    private var addTarget: QuickAddTarget {
+        if case let .project(id) = place, let project = lookups?.project(id) {
+            return QuickAddTarget(projectId: id, into: project.name)
+        }
+        return QuickAddTarget(into: "Inbox")
+    }
+
+    private func place(for page: Page) -> Place {
+        switch page {
+        case let .project(id): .project(id)
+        case let .label(id): .label(id)
+        case .completed: .completed
+        case .trash: .trash
+        }
+    }
+
+    private func go(to place: Place) {
+        self.place = place
+        column = .detail
+    }
+
+    private func follow(_ link: AppLink?) {
+        guard let link else { return }
+        model.link = nil
+        switch link {
+        case let .task(id):
+            column = .detail
+            path.append(TaskPage(id: id))
+        case let .project(id): go(to: .project(id))
+        case .today: go(to: .today)
+        case .upcoming: go(to: .upcoming)
+        case .search: go(to: .search)
+        case .quickAdd: router.open(.quickAdd(QuickAddTarget(into: "Inbox")))
+        }
+    }
+}
