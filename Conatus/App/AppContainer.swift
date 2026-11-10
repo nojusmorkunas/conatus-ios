@@ -40,16 +40,22 @@ nonisolated final class AppContainer: Sendable {
         let outbox = Outbox(db: db)
         let reminders = ReminderNotifications(db: db, store: store, notes: notes, writes: writes)
         dismiss.value = { ids in await reminders.dismiss(taskIds: ids) }
+        let gate = SyncGate()
         let session = SessionRepository(
-            store: store, db: db, deviceName: UIDevice.current.name, apiFor: apiFor,
+            store: store, db: db, deviceName: UIDevice.current.name, apiFor: apiFor, gate: gate,
             afterSignIn: { scheduler.request(after: 0) },
             afterSignOut: { reminders.clearAll() }
         )
+        let endedHere: @Sendable (String) async -> Void = { reason in
+            let unsent = (try? await db.read { try $0.changes.count() }) ?? 0
+            await session.signOutDuringSync(notice: signedOutNotice(reason, unsent: unsent))
+        }
         let sync = SyncRepository(
-            db: db, outbox: outbox, store: store, api: api,
+            db: db, outbox: outbox, store: store, api: api, gate: gate,
             dismissReminders: { ids in await reminders.dismiss(taskIds: ids) },
             afterSync: { await reminders.reschedule() },
-            onRevoked: { await session.signOut(notice: "This iPhone's sign-in was revoked on the server. Sign in again.") }
+            onTokenLost: { await endedHere("This iPhone's sign-in was lost.") },
+            onRevoked: { await endedHere("This iPhone's sign-in was revoked on the server.") }
         )
         scheduler.attach { await sync.sync() }
 

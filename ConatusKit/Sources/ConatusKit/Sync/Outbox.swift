@@ -147,6 +147,20 @@ public extension Database {
     }
 }
 
+/// The order tasks made on the phone go to the server: what to create, then what to complete. All
+/// the creates go first, parents before their sub-tasks so a sub-task's create can name its parent's
+/// server id, and each level in the phone's order, which the server's creates then keep. The server
+/// won't add a sub-task under a completed parent, so completions wait, and go sub-tasks first.
+public func uploadOrder(_ tasks: [TaskEntity]) -> (creates: [TaskEntity], completes: [TaskEntity]) {
+    let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    func depth(_ task: TaskEntity) -> Int {
+        guard let parent = task.parentId.flatMap({ byId[$0] }) else { return 0 }
+        return depth(parent) + 1
+    }
+    let creates = tasks.stableSorted { a, b in (depth(a), a.order) < (depth(b), b.order) }
+    return (creates, creates.filter(\.isCompleted).reversed())
+}
+
 /// Every task write: the database changes at once, so the app works the same with or without a
 /// server. While a server is [connected], the change also goes into the queue, with the values it
 /// replaced, and [requestSync] sends it as soon as there's a network.
@@ -370,7 +384,7 @@ public final class TaskWrites: Sendable {
             let queue = connected()
             try await db.write { db in
                 try db.tasks.upsert(back)
-                if queue { for item in back { try Self.queueCreate(db, item) } }
+                if queue { try Self.queueCreates(db, back) }
             }
             if queue { requestSync() }
             return
@@ -403,7 +417,7 @@ public final class TaskWrites: Sendable {
             )
             try db.tasks.upsert([task])
             // In the same transaction, so nothing ever sees the new task without its queued create.
-            if queue { try Self.queueCreate(db, task) }
+            if queue { try Self.queueCreates(db, [task]) }
             return (task, parsed.reminderAt)
         }
         if queue { requestSync() }
@@ -413,12 +427,11 @@ public final class TaskWrites: Sendable {
 
     /// Sends the tasks made on this phone before it was connected to the server.
     public func upload() async throws {
-        // Parents before their sub-tasks, so a sub-task's create can name its parent's server id,
-        // and each in the phone's order, which the server's creates then keep.
-        let unsent = try await db.read { try $0.tasks.unsent() }
-        for task in unsent.stableSorted(by: { a, b in (a.parentId != nil ? 1 : 0, a.order) < (b.parentId != nil ? 1 : 0, b.order) }) {
-            try await create(task, insert: false)
+        let queue = connected()
+        try await db.write { db in
+            if queue { try Self.queueCreates(db, try db.tasks.unsent()) }
         }
+        if queue { requestSync() }
     }
 
     /// Or removes them from the phone, when they shouldn't go into the account.
@@ -426,16 +439,15 @@ public final class TaskWrites: Sendable {
         try await db.write { db in try db.tasks.delete(try db.tasks.unsent().map(\.id)) }
     }
 
-    private func create(_ task: TaskEntity, insert: Bool) async throws {
-        let queue = connected()
-        try await db.write { db in
-            if insert { try db.tasks.upsert([task]) }
-            if queue { try Self.queueCreate(db, task) }
+    /// Queues the server's creates for tasks made on the phone, with their labels, in [uploadOrder].
+    private static func queueCreates(_ db: Database, _ tasks: [TaskEntity]) throws {
+        let (creates, completes) = uploadOrder(tasks)
+        for task in creates { try queueCreate(db, task) }
+        for task in completes {
+            try db.changes.add(PendingChange(taskId: task.id, kind: .complete, body: #"{"completed":true}"#, summary: "Complete “\(task.content)”", base: #"{"completed":false}"#))
         }
-        if queue { requestSync() }
     }
 
-    /// Queues the server's create for a task made on the phone, with its labels and completion after it.
     private static func queueCreate(_ db: Database, _ task: TaskEntity) throws {
         var body = JSONObject()
         body["projectId"] = .string(task.projectId)
@@ -455,9 +467,6 @@ public final class TaskWrites: Sendable {
             let labels: JSONObject = ["labelIds": .array(task.labelIds.map(JSON.string))]
             let base = task.with { $0.labelIds = [] }.baseFor(["labelIds"])
             try db.changes.add(PendingChange(taskId: task.id, kind: .setLabels, body: labels.text, summary: "Label “\(task.content)”", base: base.text))
-        }
-        if task.isCompleted {
-            try db.changes.add(PendingChange(taskId: task.id, kind: .complete, body: #"{"completed":true}"#, summary: "Complete “\(task.content)”", base: #"{"completed":false}"#))
         }
     }
 }

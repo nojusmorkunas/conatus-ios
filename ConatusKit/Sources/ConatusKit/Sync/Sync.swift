@@ -110,12 +110,15 @@ public final class SyncRepository: Sendable {
     /// Runs after each sync, failed or not, to show or reschedule reminders.
     private let afterSync: @Sendable () async -> Void
     private let onRevoked: @Sendable () async -> Void
-    private let tail = Mutex<Task<ApiProblem?, Never>?>(nil)
+    /// The Keychain has lost the sign-in. Runs inside the gate, like [onRevoked].
+    private let onTokenLost: @Sendable () async -> Void
+    private let gate: SyncGate
     private let current = Mutex<SyncState>(.idle)
 
     public init(
-        db: ConatusDatabase, outbox: Outbox, store: SettingsStore, api: @escaping @Sendable () -> ConatusAPI?,
+        db: ConatusDatabase, outbox: Outbox, store: SettingsStore, api: @escaping @Sendable () -> ConatusAPI?, gate: SyncGate = SyncGate(),
         dismissReminders: @escaping @Sendable ([String]) async -> Void = { _ in }, afterSync: @escaping @Sendable () async -> Void = {},
+        onTokenLost: @escaping @Sendable () async -> Void = {},
         onRevoked: @escaping @Sendable () async -> Void
     ) {
         self.db = db
@@ -124,7 +127,9 @@ public final class SyncRepository: Sendable {
         self.api = api
         self.dismissReminders = dismissReminders
         self.afterSync = afterSync
+        self.onTokenLost = onTokenLost
         self.onRevoked = onRevoked
+        self.gate = gate
     }
 
     public var state: SyncState { current.withLock { $0 } }
@@ -137,18 +142,18 @@ public final class SyncRepository: Sendable {
     /// Nil when everything synced, otherwise what went wrong. Concurrent calls wait for each other.
     @discardableResult
     public func sync() async -> ApiProblem? {
-        let task = tail.withLock { previous -> Task<ApiProblem?, Never> in
-            let next = Task { [previous] in
-                _ = await previous?.value
-                return await self.syncOnce()
-            }
-            previous = next
-            return next
-        }
-        return await task.value
+        await gate.run { await self.syncOnce() }
     }
 
+    /// Stops a sync that's running, when iOS wants the app stopped. What it already wrote stays.
+    public func cancel() { gate.cancelAll() }
+
     private func syncOnce() async -> ApiProblem? {
+        if Task.isCancelled { return nil }
+        if store.tokenLost {
+            await onTokenLost()
+            return .unauthorized("This iPhone's sign-in was lost.")
+        }
         // Without a server the phone is the only copy and there's nothing to do.
         guard store.token() != nil, let api = api() else { return nil }
         setState(.running)
@@ -162,6 +167,11 @@ public final class SyncRepository: Sendable {
         } catch {
             problem = apiProblem(from: error)
         }
+        // Stopped on purpose: nothing went wrong, and there's no time to do more.
+        if Task.isCancelled {
+            setState(.idle)
+            return problem
+        }
         if case .unauthorized = problem {
             await onRevoked()
         } else {
@@ -174,11 +184,14 @@ public final class SyncRepository: Sendable {
     /// Comments and reminders are only listed per task (or project), so details fetch them when
     /// they open. Offline, without a server or without access, the phone's copy stays as it is.
     public func refreshNotes(taskId: String? = nil, projectId: String? = nil) async {
-        guard let scope = taskId ?? projectId, store.token() != nil, !scope.isLocalId, let api = api() else { return }
+        guard let scope = taskId ?? projectId, let token = store.token(), !scope.isLocalId, let api = api() else { return }
+        let store = store
         do {
             let comments = taskId != nil ? try await api.comments(taskId: taskId) : try await api.comments(projectId: projectId)
             let reminders = taskId != nil ? try await api.reminders(taskId: taskId!) : nil
             try await db.write { db in
+                // Signed out since asking: this belongs to the account that left.
+                guard store.token() == token else { return }
                 let queued = Set(try db.changes.all().map(\.taskId))
                 try db.comments.upsert(comments.filter { !queued.contains($0.id) }.map { $0.toEntity() })
                 try db.comments.deleteOthers(scope: scope, keep: comments.map(\.id))
