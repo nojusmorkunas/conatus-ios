@@ -46,7 +46,7 @@ struct ComfortableLayout: View {
                 NavigationStack(path: path(.search)) {
                     SearchResults(query: query, onProject: { open(.project($0), in: .search) }, onLabel: { open(.label($0), in: .search) })
                         .navigationTitle("Search")
-                        .searchable(text: $query, prompt: "Tasks, projects and labels")
+                        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, projects and labels")
                         .toolbar { settingsButton }
                         .navigationDestination(for: Page.self) { page($0).modifier(LayoutChrome()) }
                         .modifier(LayoutChrome())
@@ -58,15 +58,13 @@ struct ComfortableLayout: View {
         .modifier(LayoutSheets(router: router) { open($0, in: tab) })
         .onChange(of: model.link, initial: true) { _, link in follow(link) }
         .onChange(of: tab) { model.selection.clear() }
-        .onAppear {
-            switch model.appearance.start {
+        .onChange(of: paths) { model.selection.clear() }
+        .task {
+            switch await model.claimStart() {
             case .today: tab = .today
             case .upcoming: tab = .upcoming
-            case .inbox:
-                tab = .projects
-                Task {
-                    if let inbox = try? await model.db.read({ try $0.projects.inbox() }) { open(.project(inbox.id), in: .projects) }
-                }
+            case let .inbox(id): open(.project(id), in: .projects)
+            case nil: break
             }
         }
     }

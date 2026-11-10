@@ -367,6 +367,7 @@ struct CompletedList: View {
                 }
             }
         }
+        .refreshable { await model.refresh() }
         .navigationTitle("Completed")
         .observing(model.db, id: today, { [zone = model.zone] db in try fetchCompleted(db, today: today, zone: zone) }) { days = $0 }
     }

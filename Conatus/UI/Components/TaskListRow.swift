@@ -89,6 +89,8 @@ struct TaskListRow: View {
     let today: LocalDate
     var showProject = true
     var depth = 0
+    /// In a project's list a top-level task can be dragged to another place.
+    var draggable = false
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -98,6 +100,7 @@ struct TaskListRow: View {
     var body: some View {
         let actions = TaskActions(model)
         let selecting = model.selection.active
+        let canDrag = draggable && !selecting
         let toggle: (Bool) -> Void = { on in if on { actions.complete(row.id) } else { actions.reopen(row.id) } }
         content(toggle: toggle)
             .background(Palette.background)
@@ -117,12 +120,16 @@ struct TaskListRow: View {
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if !selecting {
+                if !selecting && !row.done {
                     Button { router.open(.reschedule([row.id])) } label: { Label("Reschedule", systemImage: "calendar") }
                         .tint(Palette.tomorrow)
                 }
             }
-            .contextMenu { menuItems }
+            // A context menu stops the list from starting a drag, so a row that can be dragged has
+            // none. As on Android, its long press belongs to the drag, and selects when let go in place.
+            .contextMenu { if !canDrag { menuItems } }
+            .gesture(LetGoInPlace(enabled: canDrag) { if !row.done { model.selection.select(row.id) } })
+            .accessibilityAction(named: "Select") { if !row.done { model.selection.select(row.id) } }
             .accessibilityAction(named: row.done ? "Reopen" : "Complete") {
                 if row.done { actions.reopen(row.id) } else { actions.complete(row.id) }
             }
@@ -174,6 +181,46 @@ struct TaskListRow: View {
         Button { router.open(.move([row.id])) } label: { Label("Move to…", systemImage: "folder") }
         Divider()
         Button(role: .destructive) { actions.delete(row.id) } label: { Label("Delete", systemImage: "trash") }
+    }
+}
+
+/// A long press that ends where it began, as opposed to one that went on to drag the row.
+private struct LetGoInPlace: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let action: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0.5
+        recognizer.allowableMovement = .greatestFiniteMagnitude
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        recognizer.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        let at = recognizer.location(in: nil)
+        switch recognizer.state {
+        case .began:
+            context.coordinator.start = at
+        case .ended:
+            if hypot(at.x - context.coordinator.start.x, at.y - context.coordinator.start.y) < 10 { action() }
+        default:
+            break
+        }
+    }
+
+    /// Alongside the list's own gestures, so scrolling and dragging carry on as they would without it.
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var start = CGPoint.zero
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }
 

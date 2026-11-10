@@ -36,7 +36,11 @@ final class AppModel {
     /// A reminder was just added in quick add, and iOS hasn't asked about notifications yet.
     var askingForNotifications = false
     /// Where a notification, shortcut, the widget or a link asked to go, until the layout opens it.
-    var link: AppLink?
+    var link: AppLink? {
+        didSet { if link != nil { linkArrived = true } }
+    }
+    @ObservationIgnored private var linkArrived = false
+    @ObservationIgnored private var startClaimed = false
 
     let undo = UndoCenter()
     let selection = TaskSelection()
@@ -120,6 +124,22 @@ final class AppModel {
         Task { await container.reminders.reschedule() }
     }
 
+    /// Where to open, once per launch and never over a link that got there first. Nil from then on,
+    /// so switching layouts doesn't send the user back to the start screen.
+    func claimStart() async -> StartPlace? {
+        guard !startClaimed else { return nil }
+        startClaimed = true
+        guard !linkArrived else { return nil }
+        switch appearance.start {
+        case .today: return .today
+        case .upcoming: return .upcoming
+        case .inbox:
+            let inbox = try? await db.read { try $0.projects.inbox() }
+            // Reading it left time for a link to come in.
+            return linkArrived ? nil : inbox.map { .inbox($0.id) }
+        }
+    }
+
     /// A sync the user asked for, with the spinner.
     func refresh() async {
         refreshing = true
@@ -192,6 +212,9 @@ extension View {
         }
     }
 }
+
+/// Where the app opens, with the Inbox's id once it's known.
+enum StartPlace { case today, upcoming, inbox(String) }
 
 /// Tasks picked with a long press, to act on together, as on the web. Empty when nothing is picked.
 @MainActor @Observable

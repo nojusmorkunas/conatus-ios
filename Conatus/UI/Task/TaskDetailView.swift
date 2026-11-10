@@ -24,9 +24,12 @@ struct TaskDetailView: View {
     @State private var editor: TaskEditor?
     @State private var newSubtask = ""
     @State private var confirmingDelete = false
+    /// Tasks left by opening a sub-task, most recent last, to go back to.
+    @State private var trail: [Visit] = []
     @FocusState private var focus: Field?
 
     private enum Field { case title, description, subtask }
+    private struct Visit { let id: String; let title: String }
 
     init(taskId: String, inSheet: Bool = true) {
         self.taskId = taskId
@@ -48,6 +51,10 @@ struct TaskDetailView: View {
                 if let renamed = model.container.outbox.renamedTo(id) {
                     id = renamed
                 } else if loaded {
+                    leave()
+                } else {
+                    // A link to something this iPhone doesn't have.
+                    model.undo.show("That task isn't on this iPhone.")
                     dismiss()
                 }
                 return
@@ -65,7 +72,7 @@ struct TaskDetailView: View {
         .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 TaskActions(model).delete(id)
-                dismiss()
+                leave()
             }
         } message: {
             Text("It goes to Trash with its sub-tasks, where it can be restored.")
@@ -89,6 +96,20 @@ struct TaskDetailView: View {
                 ConflictNotice(conflict: conflict, task: detail.task, labels: detail.labels, today: today).padding(16)
             }
             VStack(alignment: .leading, spacing: 4) {
+                if let previous = trail.last {
+                    Button {
+                        trail.removeLast()
+                        id = previous.id
+                    } label: {
+                        Label(previous.title, systemImage: "chevron.backward")
+                            .textStyle(.bodyMedium)
+                            .foregroundStyle(Palette.onSurfaceVariant)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, inSheet ? 20 : 8)
+                    .accessibilityLabel("Back to \(previous.title)")
+                }
                 if let project = row.project {
                     HStack(spacing: 8) {
                         ProjectIcon(project: project, size: 14)
@@ -205,6 +226,7 @@ struct TaskDetailView: View {
     // MARK: Sub-tasks
 
     @ViewBuilder private func subtasks(_ detail: TaskDetail) -> some View {
+        let row = detail.row
         VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: "Sub-tasks", count: detail.subtasks.isEmpty ? nil : detail.subtasks.count)
             ForEach(detail.subtasks) { sub in
@@ -220,7 +242,10 @@ struct TaskDetailView: View {
                     Spacer()
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { id = sub.id }
+                .onTapGesture {
+                    trail.append(Visit(id: id, title: row.title))
+                    id = sub.id
+                }
             }
             HStack(spacing: 10) {
                 Image(systemName: "plus").foregroundStyle(Palette.onSurfaceVariant).frame(width: 20)
@@ -274,8 +299,13 @@ struct TaskDetailView: View {
             guard let task = try? await model.db.read({ [id] in try $0.tasks.get(id) }), !task.isCompleted,
                   let completion = try? await model.container.writes.complete(task) else { return }
             TaskActions(model).completed(completion)
-            if task.recurrence == nil || task.dueDate == nil { dismiss() }
+            if task.recurrence == nil || task.dueDate == nil { leave() }
         }
+    }
+
+    /// Back to the task this one was opened from, or out of the details.
+    private func leave() {
+        if let previous = trail.popLast() { id = previous.id } else { dismiss() }
     }
 }
 

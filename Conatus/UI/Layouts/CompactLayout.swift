@@ -53,6 +53,7 @@ struct CompactLayout: View {
             model.selection.clear()
             inline.expanded = nil
         }
+        .onChange(of: path) { model.selection.clear() }
         .observing(model.db, id: model.today, { [today = model.today] db in
             let lookups = try RowLookups.fetch(db)
             let open = try db.tasks.dueBy(today.iso).count
@@ -60,13 +61,15 @@ struct CompactLayout: View {
         }) { value in
             lookups = value.0
             todayCount = value.1
+            // A project made here took the server's id: the tab goes with it.
+            if case let .project(id) = tab, let renamed = model.container.outbox.renamedTo(id) { tab = .project(renamed) }
         }
-        .onAppear {
-            switch model.appearance.start {
+        .task {
+            switch await model.claimStart() {
             case .today: tab = .today
             case .upcoming: tab = .upcoming
-            case .inbox:
-                if let inbox = lookups?.projects.first(where: \.isInbox) { tab = .project(inbox.id) }
+            case let .inbox(id): tab = .project(id)
+            case nil: break
             }
         }
     }
@@ -92,7 +95,7 @@ struct CompactLayout: View {
                 }
                 .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton(QuickAddTarget(into: "Inbox")) }
         case let .project(id):
-            ListPage(page: .project(id))
+            ListPage(page: .project(id), onGone: { tab = .today })
                 .toolbar { headerTools(count: nil) }
         }
     }
@@ -143,6 +146,9 @@ struct CompactLayout: View {
                         .padding(.horizontal, 8)
                     }
                     .onChange(of: tab) { withAnimation { proxy.scrollTo(tab, anchor: .center) } }
+                    // A link can open a tab before the strip has its projects.
+                    .onChange(of: lookups?.projects.count) { proxy.scrollTo(tab, anchor: .center) }
+                    .onAppear { proxy.scrollTo(tab, anchor: .center) }
                 }
                 Button { jumping = true } label: { Image(systemName: "list.bullet").frame(width: 48, height: 48) }
                     .accessibilityLabel("All lists")

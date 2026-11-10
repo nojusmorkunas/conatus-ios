@@ -138,17 +138,20 @@ struct FlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
+        // The width it was measured at, not bounds.width: that's rounded to whole pixels, so an item
+        // ending exactly at the edge could wrap here after being measured as fitting, and be clipped.
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0
         var y = bounds.minY
         var lineHeight: CGFloat = 0
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            if x > 0 && x + size.width > width {
                 y += lineHeight + lineSpacing
-                x = bounds.minX
+                x = 0
                 lineHeight = 0
             }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
+            subview.place(at: CGPoint(x: bounds.minX + x, y: y), proposal: ProposedViewSize(width: min(size.width, width), height: size.height))
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
         }

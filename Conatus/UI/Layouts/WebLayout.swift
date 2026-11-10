@@ -62,22 +62,28 @@ struct WebLayout: View {
         .modifier(LayoutSheets(router: router) { go(to: place(for: $0)) })
         .onAppear {
             router.openTask = { id in path.append(TaskPage(id: id)) }
-            switch model.appearance.start {
+        }
+        .task {
+            switch await model.claimStart() {
             case .today: place = .today
             case .upcoming: place = .upcoming
-            case .inbox: if let inbox = lookups?.projects.first(where: \.isInbox) { place = .project(inbox.id) }
+            case let .inbox(id): place = .project(id)
+            case nil: break
             }
         }
         .onChange(of: place) {
             path = NavigationPath()
             model.selection.clear()
         }
+        .onChange(of: path) { model.selection.clear() }
         .onChange(of: model.link, initial: true) { _, link in follow(link) }
         .observing(model.db, id: model.today, { [today = model.today] db in
             (try RowLookups.fetch(db), try db.tasks.dueBy(today.iso).count)
         }) { value in
             lookups = value.0
             todayCount = value.1
+            // A project made here took the server's id: the sidebar's selection goes with it.
+            if case let .project(id) = place, let renamed = model.container.outbox.renamedTo(id) { place = .project(renamed) }
         }
     }
 
@@ -177,9 +183,9 @@ struct WebLayout: View {
         case .trash:
             TrashList().navigationBarTitleDisplayMode(.large)
         case let .project(id):
-            ListPage(page: .project(id), showsAddButton: false).id(id)
+            ListPage(page: .project(id), showsAddButton: false, onGone: { go(to: .today) }).id(id)
         case let .label(id):
-            ListPage(page: .label(id), showsAddButton: false).id(id)
+            ListPage(page: .label(id), showsAddButton: false, onGone: { go(to: .today) }).id(id)
         }
     }
 

@@ -21,6 +21,8 @@ struct QuickAddField: UIViewRepresentable {
     let context: QuickAddContext
     var placeholder = "Task name"
     var onSubmit: () -> Void
+    /// The height the whole text would take, which can be more than it's given.
+    var onFittedHeight: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> UITextView {
         let view = PlaceholderTextView()
@@ -50,7 +52,12 @@ struct QuickAddField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 300
         let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: max(size.height, 28))
+        let fitted = max(size.height, 28)
+        // With less room than the text needs, it scrolls inside the field and what's around it stays in view.
+        let height = min(fitted, max(proposal.height ?? .infinity, Self.font.lineHeight))
+        uiView.isScrollEnabled = fitted > height + 0.5
+        if let report = onFittedHeight { DispatchQueue.main.async { report(fitted) } }
+        return CGSize(width: width, height: height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

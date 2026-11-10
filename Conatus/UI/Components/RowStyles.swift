@@ -153,7 +153,10 @@ struct InlineTaskDetails: View {
                         TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title) { on in
                             if on { TaskActions(model).complete(sub.id) } else { TaskActions(model).reopen(sub.id) }
                         }
-                        Text(sub.title).textStyle(.bodySmall).foregroundStyle(sub.done ? Palette.muted : Palette.onSurface)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(sub.title).textStyle(.bodySmall).foregroundStyle(sub.done ? Palette.muted : Palette.onSurface)
+                            TaskMeta(row: sub, today: today)
+                        }
                     }
                 }
                 HStack(spacing: 8) {

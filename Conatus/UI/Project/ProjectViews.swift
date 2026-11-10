@@ -71,6 +71,8 @@ private enum ListEntry: Identifiable, Hashable {
 struct ListPage: View {
     let page: Page
     var showsAddButton = true
+    /// Where to go when the list goes away, for a page at the root of its stack, which can't be dismissed.
+    var onGone: (() -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -80,8 +82,10 @@ struct ListPage: View {
     @State private var naming: SectionNaming?
     @State private var confirmingDelete = false
     @State private var deletingSection: SectionEntity?
+    /// The id the server gave a project made on this phone, followed so the page stays open.
+    @State private var serverId: String?
 
-    private var projectId: String? { if case let .project(id) = page { model.container.outbox.renamedTo(id) ?? id } else { nil } }
+    private var projectId: String? { if case let .project(id) = page { serverId ?? model.container.outbox.renamedTo(id) ?? id } else { nil } }
     private var labelId: String? { if case let .label(id) = page { model.container.outbox.renamedTo(id) ?? id } else { nil } }
 
     var body: some View {
@@ -146,9 +150,19 @@ struct ListPage: View {
             entries = value.groups.flatMap { group in
                 (group.section.map { [ListEntry.heading($0, count: group.rows.count)] } ?? []) + group.rows.map(ListEntry.task)
             }
-            // The list was archived, deleted or never existed here.
-            if value.project == nil && value.label == nil { dismiss() }
+            guard value.project == nil && value.label == nil else { return }
+            // The server just created it under its own id: follow it. Otherwise the list was
+            // archived, deleted, removed by a sync, or never existed here.
+            if case let .project(id) = page, let renamed = model.container.outbox.renamedTo(id), renamed != serverId {
+                serverId = renamed
+            } else {
+                leave()
+            }
         }
+    }
+
+    private func leave() {
+        if let onGone { onGone() } else { dismiss() }
     }
 
     @ViewBuilder private func listContent(_ state: ListState, today: LocalDate) -> some View {
@@ -173,7 +187,7 @@ struct ListPage: View {
             sectionHeading(section, count: count, state: state)
                 .moveDisabled(true)
         case let .task(tree):
-            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth)
+            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth, draggable: projectId != nil && tree.depth == 0)
                 .moveDisabled(projectId == nil || tree.depth > 0 || model.selection.active)
         }
     }
@@ -207,7 +221,7 @@ struct ListPage: View {
                 }
                 if !project.isInbox {
                     Divider()
-                    Button { Task { try? await model.container.lists.archiveProject(project, true); dismiss() } } label: { Label("Archive", systemImage: "archivebox") }
+                    Button { Task { try? await model.container.lists.archiveProject(project, true); leave() } } label: { Label("Archive", systemImage: "archivebox") }
                     Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete project", systemImage: "trash") }
                 }
             } else if let label = state?.label {
@@ -292,7 +306,7 @@ struct ListPage: View {
         Task {
             if let project = state?.project { try? await model.container.lists.deleteProject(project) }
             if let label = state?.label { try? await model.container.lists.deleteLabel(label) }
-            dismiss()
+            leave()
         }
     }
 }
@@ -399,6 +413,7 @@ struct BoardView: View {
             }
             .frame(width: 280, alignment: .leading)
         }
+        .refreshable { await model.refresh() }
     }
 }
 
