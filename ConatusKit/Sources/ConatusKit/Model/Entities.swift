@@ -197,13 +197,20 @@ public struct ReminderEntity: Hashable, Sendable, Identifiable {
     public var taskId: String
     public var remindAt: Int64
     public var notified: Bool
+    /// The time iOS was last asked to show this reminder at, or nil if it never was.
+    public var scheduledFor: Int64?
 
-    public init(id: String, taskId: String, remindAt: Int64, notified: Bool = false) {
+    public init(id: String, taskId: String, remindAt: Int64, notified: Bool = false, scheduledFor: Int64? = nil) {
         self.id = id
         self.taskId = taskId
         self.remindAt = remindAt
         self.notified = notified
+        self.scheduledFor = scheduledFor
     }
+
+    /// True when iOS was asked to show this reminder at its current time, so iOS rings it, with
+    /// the app stopped or not. Gone from Notification Center doesn't mean it never rang.
+    public var scheduledWithIOS: Bool { scheduledFor == remindAt }
 
     public var date: Date { Date(timeIntervalSince1970: TimeInterval(remindAt) / 1000) }
 }

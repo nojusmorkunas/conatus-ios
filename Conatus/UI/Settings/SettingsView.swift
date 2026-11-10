@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirmingSignOut = false
     @State private var emailProblem: String?
     @State private var notificationsDenied = false
@@ -31,7 +32,10 @@ struct SettingsView: View {
             } message: {
                 Text("This removes your tasks from this iPhone and ends its sign-in on the server.")
             }
-            .task { notificationsDenied = await model.container.reminders.permissionStatus() == .denied }
+            // Read again on coming back, from iOS Settings for instance.
+            .task(id: scenePhase) {
+                if scenePhase == .active { notificationsDenied = await model.container.reminders.permissionStatus() == .denied }
+            }
         }
         .tint(Palette.primary)
     }

@@ -248,13 +248,15 @@ struct RemindersEditor: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var picking = false
     @State private var at = Date().addingTimeInterval(3600)
     @State private var denied = false
 
     var body: some View {
-        let zone = model.zone
-        let today = model.today
+        // Reminders go by the phone's clock, the one the person setting them is looking at, whatever the account's time zone.
+        let zone = TimeZone.current
+        let today = LocalDate.today(in: zone, now: Date())
         let choices = reminderChoices(
             dueDate: task.dueDate, dueTime: task.dueTime, zone: zone, now: nowMillis(), existing: Set(reminders.map(\.remindAt))
         ) { timeLabel($0, use24Hour: DueText.use24Hour) }
@@ -298,7 +300,6 @@ struct RemindersEditor: View {
                     }
                     if picking {
                         DatePicker("When", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                            .environment(\.timeZone, zone)
                         Button("Add this reminder") {
                             add(Int64(at.timeIntervalSince1970 * 1000))
                             picking = false
@@ -313,7 +314,10 @@ struct RemindersEditor: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .tint(Palette.primary)
-        .task { denied = await model.container.reminders.permissionStatus() == .denied }
+        // Read again on coming back, from iOS Settings for instance.
+        .task(id: scenePhase) {
+            if scenePhase == .active { denied = await model.container.reminders.permissionStatus() == .denied }
+        }
     }
 
     private func add(_ millis: Int64) {

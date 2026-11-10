@@ -15,6 +15,8 @@ struct AddTaskIntent: AppIntent {
     init() {}
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        let hold = BackgroundWork.shared.begin()
+        defer { hold.end() }
         let container = AppContainer.shared
         let task = try await container.writes.quickAdd(text.trimmingCharacters(in: .whitespacesAndNewlines))
         await container.reminders.reschedule()

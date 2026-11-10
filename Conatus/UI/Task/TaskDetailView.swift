@@ -191,7 +191,9 @@ struct TaskDetailView: View {
 
     private func remindersText(_ reminders: [ReminderEntity]) -> String {
         guard let first = reminders.min(by: { $0.remindAt < $1.remindAt }) else { return "Reminders" }
-        let label = momentLabel(first.remindAt, zone: model.zone, today: model.today)
+        // Reminders go by the phone's clock, whatever the account's time zone.
+        let zone = TimeZone.current
+        let label = momentLabel(first.remindAt, zone: zone, today: LocalDate.today(in: zone, now: Date()))
         return reminders.count == 1 ? label : "\(label) and \(reminders.count - 1) more"
     }
 
@@ -262,7 +264,7 @@ struct TaskDetailView: View {
     }
 }
 
-/// "Today 9:00 AM", "Tomorrow 14:30" or "24 Oct 9:00 AM" for an instant, in the account's zone.
+/// "Today 9:00 AM", "Tomorrow 14:30" or "24 Oct 9:00 AM" for an instant, in [zone].
 func momentLabel(_ millis: Int64, zone: TimeZone, today: LocalDate) -> String {
     let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
     var calendar = Calendar(identifier: .gregorian)

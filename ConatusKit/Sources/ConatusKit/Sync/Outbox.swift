@@ -155,17 +155,21 @@ public final class TaskWrites: Sendable {
     private let connected: @Sendable () -> Bool
     private let today: @Sendable () -> LocalDate
     private let requestSync: @Sendable () -> Void
+    /// Clears the reminder notifications of these tasks, once the phone completes, reschedules or deletes them.
+    private let dismissReminders: @Sendable ([String]) async -> Void
     /// Quick add's "remind me …": the new task and the wall-clock time it read.
     private let remind: @Sendable (TaskEntity, String) async throws -> Void
 
     public init(
         db: ConatusDatabase, connected: @escaping @Sendable () -> Bool, today: @escaping @Sendable () -> LocalDate,
-        requestSync: @escaping @Sendable () -> Void, remind: @escaping @Sendable (TaskEntity, String) async throws -> Void = { _, _ in }
+        requestSync: @escaping @Sendable () -> Void, dismissReminders: @escaping @Sendable ([String]) async -> Void = { _ in },
+        remind: @escaping @Sendable (TaskEntity, String) async throws -> Void = { _, _ in }
     ) {
         self.db = db
         self.connected = connected
         self.today = today
         self.requestSync = requestSync
+        self.dismissReminders = dismissReminders
         self.remind = remind
     }
 
@@ -202,7 +206,9 @@ public final class TaskWrites: Sendable {
             try db.tasks.upsert([done] + open.map { child in child.with { $0.isCompleted = true; $0.completedAt = now } })
             cascaded.withLock { $0 = open.map(\.id) }
         }
-        return Completion(taskId: task.id, seq: seq, before: task, cascaded: cascaded.withLock { $0 })
+        let alongside = cascaded.withLock { $0 }
+        await dismissReminders(alongside + [task.id])
+        return Completion(taskId: task.id, seq: seq, before: task, cascaded: alongside)
     }
 
     public func undo(_ completion: Completion) async throws {
@@ -289,6 +295,7 @@ public final class TaskWrites: Sendable {
         try await write(task, .update, body, "Edit “\(task.content)”", base: task.baseFor(body.keys)) { db in
             try db.tasks.upsert([edit.applied(to: task)])
         }
+        if edit.dueDate != nil || edit.dueTime != nil { await dismissReminders([task.id]) }
     }
 
     public func setLabels(_ task: TaskEntity, _ labelIds: [String]) async throws {
@@ -316,10 +323,12 @@ public final class TaskWrites: Sendable {
         if task.id.isLocalId {
             try await db.write(dropUnsent)
             let (dropped, descendants) = result.withLock { $0 }
+            await dismissReminders(descendants.map(\.id) + [task.id])
             return Deletion(task: task, seq: nil, dropped: dropped, descendants: descendants)
         }
         let seq = try await write(task, .delete, JSONObject(), "Delete “\(task.content)”", local: dropUnsent)
         let (dropped, descendants) = result.withLock { $0 }
+        await dismissReminders(descendants.map(\.id) + [task.id])
         return Deletion(task: task, seq: seq, dropped: dropped, descendants: descendants)
     }
 
@@ -583,6 +592,7 @@ public final class Outbox: Sendable {
             try db.tasks.renameParent(localId, serverId)
             try db.comments.renameTask(localId, serverId)
             try db.reminders.renameTask(localId, serverId)
+            try db.renamedIds.add(localId, serverId)
         case .project:
             try db.projects.renameId(localId, serverId)
             try db.projects.renameParent(localId, serverId)
@@ -599,6 +609,7 @@ public final class Outbox: Sendable {
             try db.comments.renameId(localId, serverId)
         case .reminder:
             try db.reminders.renameId(localId, serverId)
+            try db.renamedIds.add(localId, serverId)
         }
         try db.changes.renameTask(localId, serverId)
         try db.changes.replaceInBodies("\"\(localId)\"", "\"\(serverId)\"")

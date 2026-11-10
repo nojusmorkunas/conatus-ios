@@ -33,6 +33,8 @@ final class AppModel {
     var connecting = false
     /// Settings, over whichever layout shows; it stays open while the layout changes under it.
     var showingSettings = false
+    /// A reminder was just added in quick add, and iOS hasn't asked about notifications yet.
+    var askingForNotifications = false
     /// Where a notification, shortcut, the widget or a link asked to go, until the layout opens it.
     var link: AppLink?
 
@@ -144,7 +146,23 @@ final class AppModel {
 
     func signOut() {
         selection.clear()
-        Task { await container.session.signOut() }
+        let hold = BackgroundWork.shared.begin()
+        Task {
+            await container.session.signOut()
+            hold.end()
+        }
+    }
+
+    /// Quick add closed with a reminder in it: says why, then lets iOS ask.
+    func offerNotifications() {
+        Task {
+            if await container.reminders.permissionStatus() == .notDetermined { askingForNotifications = true }
+        }
+    }
+
+    func allowNotifications() async {
+        await container.reminders.requestPermission()
+        await container.reminders.reschedule()
     }
 }
 

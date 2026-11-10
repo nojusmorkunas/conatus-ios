@@ -73,7 +73,7 @@ public func planReminders(known: [ReminderEntity], listed: [ReminderDTO], everyU
         let at = instantToMillis(dto.remindAt)
         let local = mine[dto.id]
         if let local, local.remindAt == at { return nil }
-        return ReminderEntity(id: dto.id, taskId: dto.taskId, remindAt: at, notified: (local?.notified ?? false) && at <= now)
+        return ReminderEntity(id: dto.id, taskId: dto.taskId, remindAt: at, notified: (local?.notified ?? false) && at <= now, scheduledFor: local?.scheduledFor)
     }
     guard everyUnseen else { return ReminderPlan(upserts: upserts, seen: [], deleted: []) }
     let ids = Set(listed.map(\.id))
@@ -189,7 +189,7 @@ public final class SyncRepository: Sendable {
                 try db.reminders.upsert(reminders.filter { !queued.contains($0.id) }.map { dto in
                     let at = instantToMillis(dto.remindAt)
                     // One whose time passed before the phone knew of it isn't shown late.
-                    return ReminderEntity(id: dto.id, taskId: taskId, remindAt: at, notified: known[dto.id]?.notified ?? (at <= now))
+                    return ReminderEntity(id: dto.id, taskId: taskId, remindAt: at, notified: known[dto.id]?.notified ?? (at <= now), scheduledFor: known[dto.id]?.scheduledFor)
                 })
                 try db.reminders.deleteOthers(taskId: taskId, keep: reminders.map(\.id))
             }

@@ -29,7 +29,9 @@ enum BackgroundSync {
 
     private static func handle(_ task: BGAppRefreshTask) {
         schedule()
+        let hold = BackgroundWork.shared.begin()
         let work = Task {
+            defer { hold.end() }
             let container = AppContainer.shared
             let problem = await container.scheduler.now()
             await container.reminders.reschedule()

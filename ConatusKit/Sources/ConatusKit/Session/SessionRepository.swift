@@ -12,10 +12,13 @@ public final class SessionRepository: Sendable {
     private let beforeSignOut: @Sendable (ConatusAPI) async -> Void
     /// Runs once a sign-in is stored, to schedule background sync and the first sync.
     private let afterSignIn: @Sendable () async -> Void
+    /// Runs on every sign-out, once the account's data is gone, to take its reminders off the phone.
+    private let afterSignOut: @Sendable () async -> Void
 
     public init(
         store: SettingsStore, db: ConatusDatabase, deviceName: String, apiFor: @escaping @Sendable (URL) -> ConatusAPI,
-        beforeSignOut: @escaping @Sendable (ConatusAPI) async -> Void = { _ in }, afterSignIn: @escaping @Sendable () async -> Void = {}
+        beforeSignOut: @escaping @Sendable (ConatusAPI) async -> Void = { _ in }, afterSignIn: @escaping @Sendable () async -> Void = {},
+        afterSignOut: @escaping @Sendable () async -> Void = {}
     ) {
         self.store = store
         self.db = db
@@ -23,6 +26,7 @@ public final class SessionRepository: Sendable {
         self.apiFor = apiFor
         self.beforeSignOut = beforeSignOut
         self.afterSignIn = afterSignIn
+        self.afterSignOut = afterSignOut
     }
 
     public func forgetServer() { store.forgetServer() }
@@ -96,6 +100,7 @@ public final class SessionRepository: Sendable {
             revoked = true
         }
         try? await db.clearAllTables()
+        await afterSignOut()
         store.signOut(notice: notice ?? (revoked ? nil : "The server didn't confirm the sign-out, so this iPhone stays listed under API tokens on the web until you revoke it there."))
     }
 

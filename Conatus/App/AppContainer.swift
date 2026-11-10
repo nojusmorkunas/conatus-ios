@@ -27,14 +27,23 @@ nonisolated final class AppContainer: Sendable {
         let connected: @Sendable () -> Bool = { store.connected }
         let requestSync: @Sendable () -> Void = { scheduler.request() }
         let notes = NoteWrites(db: db, connected: connected, requestSync: requestSync)
-        let writes = TaskWrites(db: db, connected: connected, today: { store.today() }, requestSync: requestSync) { task, at in
-            if let millis = localTimeToMillis(at, zone: store.zone) { try await notes.addReminder(taskId: task.id, at: millis) }
-        }
+        // The notifications need the writes to complete tasks, and the writes need them to clear what a change made stale.
+        let dismiss = MutexBox<(@Sendable ([String]) async -> Void)?>(nil)
+        let writes = TaskWrites(
+            db: db, connected: connected, today: { store.today() }, requestSync: requestSync,
+            dismissReminders: { ids in await dismiss.value?(ids) },
+            // Reminders go by the phone's clock, whatever the account's time zone.
+            remind: { task, at in
+                if let millis = localTimeToMillis(at, zone: .current) { try await notes.addReminder(taskId: task.id, at: millis) }
+            }
+        )
         let outbox = Outbox(db: db)
         let reminders = ReminderNotifications(db: db, store: store, notes: notes, writes: writes)
+        dismiss.value = { ids in await reminders.dismiss(taskIds: ids) }
         let session = SessionRepository(
             store: store, db: db, deviceName: UIDevice.current.name, apiFor: apiFor,
-            afterSignIn: { scheduler.request(after: 0) }
+            afterSignIn: { scheduler.request(after: 0) },
+            afterSignOut: { reminders.clearAll() }
         )
         let sync = SyncRepository(
             db: db, outbox: outbox, store: store, api: api,

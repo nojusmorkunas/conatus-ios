@@ -47,7 +47,7 @@ public final class ConatusDatabase: Sendable {
     /// Forgets everything, at sign-out.
     public func clearAllTables() async throws {
         try await write { db in
-            for table in ["tasks", "projects", "sections", "labels", "pending_changes", "conflicts", "comments", "reminders"] {
+            for table in ["tasks", "projects", "sections", "labels", "pending_changes", "conflicts", "comments", "reminders", "renamed_ids"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }
@@ -99,6 +99,16 @@ public final class ConatusDatabase: Sendable {
                     id TEXT PRIMARY KEY NOT NULL, taskId TEXT NOT NULL, remindAt INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX index_reminders_taskId ON reminders(taskId);
+                """)
+        }
+        // scheduledFor: the time iOS was last asked to show a reminder at. renamed_ids: what a task or
+        // reminder made on the phone was called before the server gave it an id, because a
+        // notification keeps the id it was scheduled with.
+        migrator.registerMigration("v2") { db in
+            try db.execute(sql: """
+                ALTER TABLE reminders ADD COLUMN scheduledFor INTEGER;
+                CREATE TABLE renamed_ids (localId TEXT PRIMARY KEY NOT NULL, serverId TEXT NOT NULL);
+                CREATE INDEX index_renamed_ids_serverId ON renamed_ids(serverId);
                 """)
         }
         return migrator
@@ -270,7 +280,7 @@ extension ReminderEntity: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "reminders"
 
     public init(row: Row) {
-        self.init(id: row["id"], taskId: row["taskId"], remindAt: row["remindAt"], notified: row["notified"])
+        self.init(id: row["id"], taskId: row["taskId"], remindAt: row["remindAt"], notified: row["notified"], scheduledFor: row["scheduledFor"])
     }
 
     public func encode(to container: inout PersistenceContainer) {
@@ -278,6 +288,7 @@ extension ReminderEntity: FetchableRecord, PersistableRecord {
         container["taskId"] = taskId
         container["remindAt"] = remindAt
         container["notified"] = notified
+        container["scheduledFor"] = scheduledFor
     }
 }
 
@@ -298,6 +309,7 @@ public extension Database {
     var conflicts: ConflictDao { ConflictDao(db: self) }
     var comments: CommentDao { CommentDao(db: self) }
     var reminders: ReminderDao { ReminderDao(db: self) }
+    var renamedIds: RenamedIdDao { RenamedIdDao(db: self) }
 }
 
 public struct TaskDao {
@@ -550,6 +562,20 @@ public struct ReminderDao {
         try db.execute(sql: "UPDATE reminders SET notified = 1 WHERE id = ?", arguments: [id])
     }
 
+    /// iOS has a notification waiting for this reminder at [at].
+    public func setScheduled(_ id: String, at: Int64) throws {
+        try db.execute(sql: "UPDATE reminders SET scheduledFor = ? WHERE id = ? AND scheduledFor IS NOT ?", arguments: [at, id, at])
+    }
+
+    /// Forgets that iOS was asked to show the reminders still to come that it no longer has.
+    /// Reminders whose time has passed keep the mark: iOS showed those.
+    public func clearScheduled(except keep: [String], after now: Int64) throws {
+        try db.execute(
+            sql: "UPDATE reminders SET scheduledFor = NULL WHERE scheduledFor IS NOT NULL AND remindAt > ? AND id NOT IN (\(placeholders(keep.count)))",
+            arguments: StatementArguments([now as (any DatabaseValueConvertible)] + keep.map { $0 as (any DatabaseValueConvertible) })
+        )
+    }
+
     /// Takes the right to show a reminder: true for the one caller that gets it and false for the
     /// rest, so a notification and a catch-up that meet can't both show the same reminder.
     public func claim(_ id: String) throws -> Bool {
@@ -567,6 +593,24 @@ public struct ReminderDao {
 
     public func unsent() throws -> [ReminderEntity] {
         try ReminderEntity.fetchAll(db, sql: "SELECT * FROM reminders WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes)")
+    }
+}
+
+/// What tasks and reminders made on the phone were called before the server gave them their ids.
+public struct RenamedIdDao {
+    let db: Database
+
+    public func add(_ localId: String, _ serverId: String) throws {
+        try db.execute(sql: "INSERT OR REPLACE INTO renamed_ids (localId, serverId) VALUES (?, ?)", arguments: [localId, serverId])
+    }
+
+    public func serverId(_ localId: String) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT serverId FROM renamed_ids WHERE localId = ?", arguments: [localId])
+    }
+
+    public func localIds(of serverIds: [String]) throws -> [String] {
+        guard !serverIds.isEmpty else { return [] }
+        return try String.fetchAll(db, sql: "SELECT localId FROM renamed_ids WHERE serverId IN (\(placeholders(serverIds.count)))", arguments: StatementArguments(serverIds))
     }
 }
 

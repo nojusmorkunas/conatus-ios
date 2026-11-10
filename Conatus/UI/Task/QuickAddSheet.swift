@@ -11,6 +11,8 @@ struct QuickAddSheet: View {
     @State private var text = ""
     @State private var context: QuickAddContext?
     @State private var added = 0
+    /// A task with a reminder went in, so the sheet closing is the moment to ask about notifications.
+    @State private var addedReminder = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -52,11 +54,15 @@ struct QuickAddSheet: View {
             let lookups = try? await model.db.read { try RowLookups.fetch($0) }
             context = QuickAddContext(projects: lookups?.projects.map(\.name) ?? [], labels: lookups?.labels.map(\.name) ?? [], today: model.today)
         }
+        .onDisappear {
+            if addedReminder { model.offerNotifications() }
+        }
     }
 
     private func add() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if context?.preview(trimmed).parsed.reminderAt != nil { addedReminder = true }
         TaskActions(model).quickAdd(trimmed, projectId: target.projectId, sectionId: target.sectionId, parentId: target.parentId)
         text = ""
         added += 1

@@ -39,10 +39,13 @@ nonisolated final class SyncScheduler: Sendable {
     /// A sync in [after] seconds; a request meanwhile moves it, so a burst of writes makes one sync.
     func request(after delay: Double = 0.8) {
         guard store.token() != nil else { return }
+        // From now, so a change made just before the app goes away still gets sent.
+        let hold = BackgroundWork.shared.begin()
         state.withLock { state in
             state.pending?.cancel()
             let perform = state.perform
             state.pending = Task {
+                defer { hold.end() }
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 guard !Task.isCancelled else { return }
                 _ = await perform?()
@@ -58,6 +61,8 @@ nonisolated final class SyncScheduler: Sendable {
             state.pending = nil
             return state.perform
         }
+        let hold = BackgroundWork.shared.begin()
+        defer { hold.end() }
         return await perform?()
     }
 }
