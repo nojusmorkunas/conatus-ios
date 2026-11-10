@@ -37,9 +37,16 @@ struct ComfortableLayout: View {
             }
             SwiftUI.Tab("Projects", systemImage: "folder", value: Tab.projects) {
                 stack(.projects) {
-                    ProjectDirectory { open($0, in: .projects) }
+                    // The page's title already says Projects, so New project moves up beside it.
+                    ProjectDirectory(onOpen: { open($0, in: .projects) }, showsProjectsHeading: false)
                         .navigationTitle("Projects")
-                        .toolbar { settingsButton }
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button { router.open(.newProject) } label: { Image(systemName: "folder.badge.plus") }
+                                    .accessibilityLabel("New project")
+                            }
+                            settingsButton
+                        }
                 }
             }
             SwiftUI.Tab(value: Tab.search, role: .search) {
@@ -49,6 +56,7 @@ struct ComfortableLayout: View {
                         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, projects and labels")
                         .toolbar { settingsButton }
                         .navigationDestination(for: Page.self) { page($0).modifier(LayoutChrome()) }
+                        .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton }
                         .modifier(LayoutChrome())
                 }
             }
@@ -86,14 +94,16 @@ struct ComfortableLayout: View {
             content()
                 .navigationBarTitleDisplayMode(.large)
                 .navigationDestination(for: Page.self) { page($0).modifier(LayoutChrome()) }
-                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-                    if !model.selection.active {
-                        AddButton { router.open(.quickAdd(QuickAddTarget(into: "Inbox"))) }
-                            .padding(.trailing, 20)
-                            .padding(.bottom, 12)
-                    }
-                }
+                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton }
                 .modifier(LayoutChrome())
+        }
+    }
+
+    @ViewBuilder private var addButton: some View {
+        if !model.selection.active {
+            AddButton { router.open(.quickAdd(QuickAddTarget(into: "Inbox"))) }
+                .padding(.trailing, 20)
+                .padding(.bottom, 12)
         }
     }
 

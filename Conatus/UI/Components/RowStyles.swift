@@ -21,7 +21,8 @@ final class InlineDetails {
     var expanded: String?
 
     func toggle(_ id: String) {
-        withAnimation(.snappy) { expanded = expanded == id ? nil : id }
+        let next = expanded == id ? nil : id
+        if UIAccessibility.isReduceMotionEnabled { expanded = next } else { withAnimation(.snappy) { expanded = next } }
     }
 }
 
@@ -108,7 +109,7 @@ struct WebRowView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DueText.spoken(row, today: today))
             if selected {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(Palette.primary).padding(.top, 12)
+                Image(systemName: "checkmark.circle.fill").font(.icon(20)).foregroundStyle(Palette.primary).padding(.top, 12)
             } else {
                 menu().padding(.top, 2)
             }
@@ -198,7 +199,7 @@ struct InlineTaskDetails: View {
     private func small(_ title: String, symbol: String, tint: Color = Palette.onSurface, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 14))
+                .font(.icon(14))
                 .foregroundStyle(tint)
                 .frame(width: 44, height: 34)
                 .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(Palette.outlineVariant))

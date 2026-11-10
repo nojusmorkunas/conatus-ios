@@ -97,8 +97,8 @@ struct QuickAddField: UIViewRepresentable {
         }
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            // Return adds the task instead of a new line.
-            if text == "\n" {
+            // Return adds the task instead of a new line. Shift+Return on a keyboard makes one.
+            if text == "\n", (view as? PlaceholderTextView)?.insertingNewLine != true {
                 parent.onSubmit()
                 return false
             }
@@ -113,7 +113,40 @@ private final class PlaceholderTextView: UITextView {
         didSet { label.text = placeholder }
     }
 
+    /// Shift+Return is typing this line break, so it isn't taken for submitting.
+    fileprivate var insertingNewLine = false
+
     private let label = UILabel()
+
+    // Shift+Return on a hardware keyboard: a new line, where Return alone adds the task. The key
+    // is taken before the text system sees it, which would only report a line break either way.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: Self.isShiftReturn) {
+            insertNewLine()
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: Self.isShiftReturn) { return }
+        super.pressesEnded(presses, with: event)
+    }
+
+    private static func isShiftReturn(_ press: UIPress) -> Bool {
+        guard let key = press.key else { return false }
+        return (key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter) && key.modifierFlags.contains(.shift)
+    }
+
+    private func insertNewLine() {
+        let range = selectedRange
+        insertingNewLine = true
+        defer { insertingNewLine = false }
+        guard delegate?.textView?(self, shouldChangeTextIn: range, replacementText: "\n") ?? true else { return }
+        textStorage.replaceCharacters(in: range, with: "\n")
+        selectedRange = NSRange(location: range.location + 1, length: 0)
+        delegate?.textViewDidChange?(self)
+    }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)

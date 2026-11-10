@@ -36,6 +36,7 @@ struct LayoutSheets: ViewModifier {
 /// What every layout's frame adds over its content: the undo toast and, while selecting, the selection bar.
 struct LayoutChrome: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -44,8 +45,8 @@ struct LayoutChrome: ViewModifier {
                     UndoToastView()
                     SelectionBar()
                 }
-                .animation(.snappy, value: model.undo.toast?.id)
-                .animation(.snappy, value: model.selection.active)
+                .animation(reduceMotion ? nil : .snappy, value: model.undo.toast?.id)
+                .animation(reduceMotion ? nil : .snappy, value: model.selection.active)
             }
     }
 }

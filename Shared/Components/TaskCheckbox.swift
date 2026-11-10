@@ -12,9 +12,14 @@ struct TaskCheckbox: View {
 
     @State private var pop = false
     @State private var ring = false
+    @ScaledMetric(relativeTo: .body) private var scaledSide: CGFloat = 20
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let color = Palette.priority(priority)
+        // Grows with the text, but stops short of crowding the title out of the row.
+        let side = min(scaledSide, 36)
+        let factor = side / 20
         let box = ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(checked ? color : Color.clear)
@@ -22,19 +27,19 @@ struct TaskCheckbox: View {
                 .strokeBorder(color, lineWidth: 2)
             if checked {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 11 * factor, weight: .bold))
                     .foregroundStyle(.white)
             }
         }
-        .frame(width: 20, height: 20)
+        .frame(width: side, height: side)
         .scaleEffect(pop ? 1.16 : 1)
         .background {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(color.opacity(ring ? 0 : 0.5), lineWidth: 1)
-                .frame(width: ring ? 32 : 14, height: ring ? 32 : 14)
+                .frame(width: (ring ? 32 : 14) * factor, height: (ring ? 32 : 14) * factor)
                 .opacity(ring ? 0 : (checked ? 1 : 0))
         }
-        .frame(width: 44, height: 44)
+        .frame(width: max(44, side + 12), height: max(44, side + 12))
         .contentShape(Rectangle())
 
         if let onToggle {
@@ -45,7 +50,7 @@ struct TaskCheckbox: View {
             } label: { box }
             .buttonStyle(.plain)
             .sensoryFeedback(.success, trigger: checked) { _, new in new }
-            .accessibilityLabel("Complete \(title)")
+            .accessibilityLabel("\(checked ? "Reopen" : "Complete") \(title)")
             .accessibilityValue(checked ? "Completed" : "Open")
             .accessibilityAddTraits(.isToggle)
         } else {
@@ -54,6 +59,7 @@ struct TaskCheckbox: View {
     }
 
     private func celebrate() {
+        guard !reduceMotion else { return }
         withAnimation(.spring(duration: 0.13)) { pop = true }
         withAnimation(.easeOut(duration: 0.36)) { ring = true }
         Task {

@@ -8,6 +8,8 @@ import SwiftUI
 struct ProjectDirectory: View {
     let onOpen: (Page) -> Void
     var selected: Page?
+    /// Off when the screen's own title already says Projects.
+    var showsProjectsHeading = true
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -15,7 +17,7 @@ struct ProjectDirectory: View {
 
     var body: some View {
         ConatusList {
-            directoryHeading("Projects", add: "New project") { router.open(.newProject) }
+            if showsProjectsHeading { directoryHeading("Projects", add: "New project") { router.open(.newProject) } }
             if let lookups {
                 ForEach(lookups.projects.inTreeOrder(), id: \.project.id) { project, depth in
                     DirectoryLine(

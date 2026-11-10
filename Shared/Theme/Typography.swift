@@ -96,6 +96,11 @@ extension Font {
         HankenGrotesk.font(size: style.size, weight: style.weight, relativeTo: style.relativeTo)
     }
 
+    /// For a small symbol, which should grow with the text around it.
+    static func icon(_ size: CGFloat, weight: HankenGrotesk.Weight = .regular) -> Font {
+        HankenGrotesk.font(size: size, weight: weight, relativeTo: .footnote)
+    }
+
     static func conatus(_ style: TypeStyle, weight: HankenGrotesk.Weight) -> Font {
         HankenGrotesk.font(size: style.size, weight: weight, relativeTo: style.relativeTo)
     }

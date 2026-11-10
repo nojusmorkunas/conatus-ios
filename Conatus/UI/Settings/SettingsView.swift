@@ -6,6 +6,9 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var syncing = false
+    @State private var syncProblem: String?
     @State private var confirmingSignOut = false
     @State private var emailProblem: String?
     @State private var notificationsDenied = false
@@ -54,7 +57,9 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name ?? username).textStyle(.titleMedium)
                         Text(serverHost(server)).textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
-                        Text(syncedText).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            Text(syncedText(at: context.date)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -75,37 +80,40 @@ struct SettingsView: View {
         }
     }
 
-    private var syncedText: String {
+    private func syncedText(at now: Date) -> String {
         guard let last = model.lastSyncAt else { return "Not synced yet" }
+        if now.timeIntervalSince(last) < 60 { return "Synced just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        return "Synced " + formatter.localizedString(for: last, relativeTo: Date())
+        return "Synced " + formatter.localizedString(for: last, relativeTo: now)
+    }
+
+    /// Three across, or one above the other when the text is too large for that.
+    private var tileLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
     }
 
     // MARK: Appearance
 
     @ViewBuilder private var appearance: some View {
         Section {
-            HStack(spacing: 10) {
+            tileLayout {
                 ForEach(AppLayout.allCases) { layout in
                     LayoutTile(layout: layout, selected: model.appearance.layout == layout) { model.setLayout(layout) }
                 }
             }
             .padding(.vertical, 6)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             Text(layoutDescription(model.appearance.layout))
                 .textStyle(.bodyMedium)
                 .foregroundStyle(Palette.onSurfaceVariant)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
-            HStack(spacing: 10) {
+            tileLayout {
                 ForEach(ThemeChoice.allCases) { theme in
                     ThemeTile(theme: theme, selected: model.appearance.theme == theme) { model.setTheme(theme) }
                 }
             }
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             Picker("Opens at", selection: Binding(get: { model.appearance.start }, set: { model.setStart($0) })) {
                 Text("Today").tag(StartScreen.today)
                 Text("Upcoming").tag(StartScreen.upcoming)
@@ -161,7 +169,16 @@ struct SettingsView: View {
     @ViewBuilder private var sync: some View {
         Section("Sync") {
             HStack {
-                Text(syncedText)
+                // The one quiet place sync shows: when it last worked, and what went wrong after tapping Sync now.
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    if syncing {
+                        Text("Syncing")
+                    } else if let syncProblem {
+                        Text(syncProblem).foregroundStyle(Palette.error)
+                    } else {
+                        Text(syncedText(at: context.date))
+                    }
+                }
                 Spacer()
                 if model.syncState == .running || model.refreshing { ProgressView() }
             }
@@ -169,11 +186,14 @@ struct SettingsView: View {
                 Text(model.pendingChanges == 1 ? "1 change waiting to sync" : "\(model.pendingChanges) changes waiting to sync")
                     .foregroundStyle(Palette.onSurfaceVariant)
             }
-            if case let .failed(message) = model.syncState {
-                Text(message).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+            Button("Sync now") {
+                syncing = true
+                Task {
+                    syncProblem = await model.refresh()
+                    syncing = false
+                }
             }
-            Button("Sync now") { Task { await model.refresh() } }
-                .disabled(model.refreshing)
+            .disabled(syncing)
         }
     }
 
@@ -202,7 +222,7 @@ private struct LayoutTile: View {
                     .frame(maxWidth: .infinity)
                     .background(Palette.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(selected ? Palette.onSurface : Palette.outlineVariant, lineWidth: selected ? 2 : 1))
-                Text(name).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface)
+                Text(name).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface).lineLimit(1).minimumScaleFactor(0.7)
             }
         }
         .buttonStyle(.plain)
@@ -298,7 +318,7 @@ private struct ThemeTile: View {
                 .frame(height: 30)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.outlineVariant))
-                Text(theme.title).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface)
+                Text(theme.title).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface).lineLimit(1).minimumScaleFactor(0.7)
             }
             .padding(10)
             .background(Palette.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

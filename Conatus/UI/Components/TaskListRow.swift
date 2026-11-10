@@ -228,6 +228,7 @@ private struct LetGoInPlace: UIGestureRecognizerRepresentable {
 struct SelectionBar: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if model.selection.active {
@@ -257,7 +258,7 @@ struct SelectionBar: View {
                 .padding(.vertical, 4)
             }
             .background(Palette.sheet)
-            .transition(.move(edge: .bottom))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom))
         }
     }
 

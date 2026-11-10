@@ -118,7 +118,6 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
     private static func same(_ a: UNNotificationContent, _ b: UNNotificationContent) -> Bool {
         a.title == b.title && a.body == b.body && a.threadIdentifier == b.threadIdentifier
             && a.userInfo["dueDate"] as? String == b.userInfo["dueDate"] as? String
-            && a.interruptionLevel == b.interruptionLevel
     }
 
     private func content(_ reminder: ReminderEntity, _ task: TaskEntity, _ project: String?) -> UNMutableNotificationContent {
@@ -129,7 +128,6 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
         content.categoryIdentifier = Self.category
         // One thread per task, so a task's reminders stack and can be cleared together.
         content.threadIdentifier = task.id
-        content.interruptionLevel = .timeSensitive
         var info = ["reminderId": reminder.id, "taskId": task.id]
         // The date the task was due, so a Complete button left on an old notification can tell it has moved on.
         if let due = task.dueDate { info["dueDate"] = due }

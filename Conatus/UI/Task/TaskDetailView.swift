@@ -26,6 +26,7 @@ struct TaskDetailView: View {
     @State private var confirmingDelete = false
     /// Tasks left by opening a sub-task, most recent last, to go back to.
     @State private var trail: [Visit] = []
+    @State private var keyboardUp = false
     @FocusState private var focus: Field?
 
     private enum Field { case title, description, subtask }
@@ -45,6 +46,12 @@ struct TaskDetailView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(inSheet ? Palette.sheet : Palette.background)
+        // A sheet opens half-height, so the actions stay in reach below the scrolling part, except when typing needs the room.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if inSheet, !keyboardUp, let detail { actions(detail.row).background(Palette.sheet) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .observing(model.db, id: id, { [id] db in try TaskDetail.fetch(db, taskId: id) }) { value in
             guard let value else {
                 // The server just created it under its own id: follow it. Otherwise it's gone.
@@ -54,7 +61,7 @@ struct TaskDetailView: View {
                     leave()
                 } else {
                     // A link to something this iPhone doesn't have.
-                    model.undo.show("That task isn't on this iPhone.")
+                    model.undo.show("This task isn't on this iPhone any more.")
                     dismiss()
                 }
                 return
@@ -107,15 +114,7 @@ struct TaskDetailView: View {
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
-                    .padding(.top, inSheet ? 20 : 8)
                     .accessibilityLabel("Back to \(previous.title)")
-                }
-                if let project = row.project {
-                    HStack(spacing: 8) {
-                        ProjectIcon(project: project, size: 14)
-                        Text(project.name).textStyle(.bodyMedium).foregroundStyle(Palette.muted)
-                    }
-                    .padding(.top, inSheet ? 20 : 8)
                 }
                 HStack(alignment: .top, spacing: 0) {
                     TaskCheckbox(priority: row.priority, checked: row.done, title: row.title) { on in
@@ -128,6 +127,7 @@ struct TaskDetailView: View {
                         .focused($focus, equals: .title)
                         .submitLabel(.done)
                         .onSubmit { focus = nil }
+                        .onChange(of: title) { old, new in keepOnOneLine(old, new) }
                         .modifier(LinksOverField(text: title, editing: focus == .title, style: .titleLarge, color: Palette.onSurface) { focus = .title })
                         .padding(.top, 8)
                 }
@@ -141,6 +141,7 @@ struct TaskDetailView: View {
                     .frame(minHeight: 36)
                 LimitNotice(tooLong(description, limit: MaxLength.description))
             }
+            .padding(.top, inSheet ? 20 : 8)
             .padding(.horizontal, 20)
 
             FlowLayout(spacing: 8, lineSpacing: 8) { chips(detail) }
@@ -156,21 +157,25 @@ struct TaskDetailView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            HStack(spacing: 10) {
-                Button("Delete") { confirmingDelete = true }
-                    .buttonStyle(.conatusOutlined(tint: Palette.error))
-                    .fixedSize()
-                Button("Reschedule") { editor = .date }
-                    .buttonStyle(.conatusOutlined)
-                Button {
-                    if row.done { TaskActions(model).reopen(id) } else { complete() }
-                } label: {
-                    Label(row.done ? "Reopen" : "Complete", systemImage: row.done ? "arrow.uturn.backward" : "checkmark")
-                }
-                .buttonStyle(.conatusPrimary)
-            }
-            .padding(16)
+            if !inSheet { actions(row) }
         }
+    }
+
+    private func actions(_ row: TaskRow) -> some View {
+        HStack(spacing: 10) {
+            Button("Delete") { confirmingDelete = true }
+                .buttonStyle(.conatusOutlined(tint: Palette.error))
+                .fixedSize()
+            Button("Reschedule") { editor = .date }
+                .buttonStyle(.conatusOutlined)
+            Button {
+                if row.done { TaskActions(model).reopen(id) } else { complete() }
+            } label: {
+                Label(row.done ? "Reopen" : "Complete", systemImage: row.done ? "arrow.uturn.backward" : "checkmark")
+            }
+            .buttonStyle(.conatusPrimary)
+        }
+        .padding(16)
     }
 
     // MARK: Properties
@@ -269,6 +274,17 @@ struct TaskDetailView: View {
     // MARK: Actions
 
     private func edit(_ edit: TaskEdit) { TaskActions(model).edit(id, edit) }
+
+    /// A title is one line, even though the field wraps. Return ends the editing, and a pasted line break becomes a space.
+    private func keepOnOneLine(_ old: String, _ new: String) {
+        guard new.contains(where: \.isNewline) else { return }
+        if new.count == old.count + 1 {
+            title = old
+            focus = nil
+        } else {
+            title = new.components(separatedBy: .newlines).joined(separator: " ")
+        }
+    }
 
     private func saveTitle() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)

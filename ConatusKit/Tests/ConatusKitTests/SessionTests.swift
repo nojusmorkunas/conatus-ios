@@ -263,3 +263,12 @@ private func freshDefaults() -> UserDefaults {
         #expect(queued.map(\.taskId) == ["local:new"])
     }
 }
+
+@Suite struct ServerHostTests {
+    @Test func showsThePortUnlessItsAStandardOne() {
+        #expect(serverHost("http://localhost:3000/") == "localhost:3000")
+        #expect(serverHost("https://conatus.example.com/") == "conatus.example.com")
+        #expect(serverHost("https://conatus.example.com:443/") == "conatus.example.com")
+        #expect(serverHost("http://nas.local:80/") == "nas.local")
+    }
+}

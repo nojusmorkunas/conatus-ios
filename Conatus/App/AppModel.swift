@@ -41,6 +41,7 @@ final class AppModel {
     }
     @ObservationIgnored private var linkArrived = false
     @ObservationIgnored private var startClaimed = false
+    @ObservationIgnored private var activatedBefore = false
 
     let undo = UndoCenter()
     let selection = TaskSelection()
@@ -120,7 +121,9 @@ final class AppModel {
     /// The app came to the front: the date may have moved on, and the server may have news.
     func becameActive() {
         today = container.store.today()
-        container.scheduler.request(after: 0)
+        // At launch the layout's first sync is already on its way.
+        if activatedBefore { container.scheduler.request(after: 0) }
+        activatedBefore = true
         Task { await container.reminders.reschedule() }
     }
 
@@ -140,11 +143,13 @@ final class AppModel {
         }
     }
 
-    /// A sync the user asked for, with the spinner.
-    func refresh() async {
+    /// A sync the user asked for, with the spinner. Says what went wrong, if anything did.
+    @discardableResult
+    func refresh() async -> String? {
         refreshing = true
-        await container.scheduler.now()
+        let problem = await container.scheduler.now()
         refreshing = false
+        return problem?.message
     }
 
     func setLayout(_ layout: AppLayout) {
@@ -246,6 +251,7 @@ final class UndoCenter {
 
     func show(_ message: String, actionTitle: String? = nil, action: (@MainActor () -> Void)? = nil) {
         toast = Toast(message: message, actionTitle: actionTitle, action: action)
+        UIAccessibility.post(notification: .announcement, argument: message)
         dismissTask?.cancel()
         let id = toast?.id
         dismissTask = Task {

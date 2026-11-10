@@ -43,7 +43,6 @@ nonisolated final class AppContainer: Sendable {
         let gate = SyncGate()
         let session = SessionRepository(
             store: store, db: db, deviceName: UIDevice.current.name, apiFor: apiFor, gate: gate,
-            afterSignIn: { scheduler.request(after: 0) },
             afterSignOut: { reminders.clearAll() }
         )
         let endedHere: @Sendable (String) async -> Void = { reason in

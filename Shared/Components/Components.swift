@@ -42,7 +42,7 @@ struct ProjectIcon: View {
 
     var body: some View {
         Image(systemName: projectSymbol(project.icon, inbox: project.isInbox))
-            .font(.system(size: size))
+            .font(.icon(size))
             .foregroundStyle(Hue(name: project.color).dot)
             .accessibilityHidden(true)
     }
@@ -96,7 +96,7 @@ struct DetailChip: View {
 
     var body: some View {
         let content = HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 13))
+            Image(systemName: symbol).font(.icon(13))
             Text(text).textStyle(.bodyMedium).lineLimit(1)
         }
         .foregroundStyle(color ?? Palette.onSurface)

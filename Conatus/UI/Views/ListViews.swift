@@ -330,7 +330,7 @@ struct DirectoryLine: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(tint).frame(width: 22)
+                Image(systemName: symbol).font(.icon(16)).foregroundStyle(tint).frame(minWidth: 22)
                 Text(name).textStyle(.bodyLarge).foregroundStyle(Palette.onSurface).lineLimit(1)
                 Spacer(minLength: 8)
                 if let count { Text("\(count)").textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant) }

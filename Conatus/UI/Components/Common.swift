@@ -6,8 +6,13 @@ struct AddButton: View {
     var label = "Add task"
     let action: () -> Void
 
+    @State private var taps = 0
+
     var body: some View {
-        Button(action: action) {
+        Button {
+            taps += 1
+            action()
+        } label: {
             Image(systemName: "plus")
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(Palette.onPrimary)
@@ -17,7 +22,7 @@ struct AddButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .sensoryFeedback(.impact(weight: .light), trigger: label)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
     }
 }
 
@@ -107,6 +112,7 @@ struct NameField: View {
 /// The toast with Undo, above the tab bar.
 struct UndoToastView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let toast = model.undo.toast {
@@ -126,7 +132,7 @@ struct UndoToastView: View {
             .frame(minHeight: 48)
             .background(Palette.primary, in: .conatusMedium)
             .padding(.horizontal, 12)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             .id(toast.id)
             .gesture(DragGesture(minimumDistance: 10).onEnded { value in
                 if value.translation.height > 10 { model.undo.dismiss() }
