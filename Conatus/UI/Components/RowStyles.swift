@@ -137,7 +137,7 @@ struct InlineTaskDetails: View {
                 let row = detail.row
                 let today = model.today
                 if !row.description.isEmpty {
-                    Text(row.description).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                    Text(linkified(row.description)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant).tint(Palette.primary)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     field("Date", row.due.map { dueLabel($0, today: today) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)

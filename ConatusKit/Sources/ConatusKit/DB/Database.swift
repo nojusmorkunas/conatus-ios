@@ -17,7 +17,7 @@ public final class ConatusDatabase: Sendable {
     /// The database file at [url], shared between the app and its extensions.
     public static func open(at url: URL) throws -> ConatusDatabase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var configuration = Configuration()
+        var configuration = baseConfiguration
         configuration.busyMode = .timeout(5)
         // The app posts Database.suspendNotification when it goes to the background, so a lock
         // held in the shared container doesn't get it killed.
@@ -27,7 +27,18 @@ public final class ConatusDatabase: Sendable {
 
     /// An empty database in memory, for tests and previews.
     public static func inMemory() throws -> ConatusDatabase {
-        try ConatusDatabase(writer: DatabaseQueue())
+        try ConatusDatabase(writer: DatabaseQueue(configuration: baseConfiguration))
+    }
+
+    /// Every connection needs search's function.
+    private static var baseConfiguration: Configuration {
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in db.add(function: searchFold) }
+        return configuration
+    }
+
+    private static let searchFold = DatabaseFunction("conatus_fold", argumentCount: 1, pure: true) { arguments in
+        String.fromDatabaseValue(arguments[0]).map(foldForSearch)
     }
 
     public func read<T: Sendable>(_ block: @Sendable (Database) throws -> T) async throws -> T {
@@ -297,6 +308,14 @@ extension ReminderEntity: FetchableRecord, PersistableRecord {
 /// Tasks the lists show: not in Trash, and not in an archived or deleted project.
 let visible = "deletedAt IS NULL AND projectId NOT IN (SELECT id FROM projects WHERE isArchived = 1 OR deletedAt IS NOT NULL)"
 
+/// [text] with LIKE's wildcards escaped, so a search for _ or % finds those characters.
+public func escapeLike(_ text: String) -> String {
+    text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
+}
+
+/// [text] with case folded for every language. SQLite's LIKE only ignores case for plain English letters.
+func foldForSearch(_ text: String) -> String { text.folding(options: .caseInsensitive, locale: nil) }
+
 /// "?, ?, ?" for [count] arguments.
 private func placeholders(_ count: Int) -> String { Array(repeating: "?", count: count).joined(separator: ", ") }
 
@@ -345,10 +364,11 @@ public struct TaskDao {
     }
 
     public func search(_ query: String) throws -> [TaskEntity] {
-        try TaskEntity.fetchAll(
+        let pattern = escapeLike(foldForSearch(query))
+        return try TaskEntity.fetchAll(
             db,
-            sql: "SELECT * FROM tasks WHERE (content LIKE '%' || ? || '%' OR description LIKE '%' || ? || '%') AND \(visible) ORDER BY isCompleted, dueDate IS NULL, dueDate, \"order\" LIMIT 100",
-            arguments: [query, query]
+            sql: "SELECT * FROM tasks WHERE (conatus_fold(content) LIKE '%' || ? || '%' ESCAPE '\\' OR conatus_fold(description) LIKE '%' || ? || '%' ESCAPE '\\') AND \(visible) ORDER BY isCompleted, dueDate IS NULL, dueDate, \"order\" LIMIT 100",
+            arguments: [pattern, pattern]
         )
     }
 

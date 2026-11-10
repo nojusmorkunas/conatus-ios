@@ -18,7 +18,14 @@ struct AddTaskIntent: AppIntent {
         let hold = BackgroundWork.shared.begin()
         defer { hold.end() }
         let container = AppContainer.shared
-        let task = try await container.writes.quickAdd(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty answer asks again, rather than adding a task the server would turn down.
+        guard !spoken.isEmpty else { throw $text.needsValueError("What's the task?") }
+        let today = container.store.today().iso
+        let lookups = try await container.db.read { try RowLookups.fetch($0) }
+        let title = parseQuickAddPreview(spoken, today: today, projectNames: lookups.projects.map(\.name), labelNames: lookups.labels.map(\.name)).parsed.content
+        if let problem = tooLong(title, limit: MaxLength.title) { return .result(dialog: "That's too long to add. \(problem)") }
+        let task = try await container.writes.quickAdd(spoken)
         await container.reminders.reschedule()
         let place: String
         if let date = task.dueDate.flatMap(LocalDate.init(iso:)) {

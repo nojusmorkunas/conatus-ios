@@ -52,8 +52,9 @@ struct TaskDetailView: View {
                 }
                 return
             }
-            if focus != .title { title = value.task.content }
-            if focus != .description { description = value.task.description }
+            // Text too long to save stays where it was typed, so it isn't lost.
+            if focus != .title, tooLong(title, limit: MaxLength.title) == nil { title = value.task.content }
+            if focus != .description, tooLong(description, limit: MaxLength.description) == nil { description = value.task.description }
             detail = value
             loaded = true
         }
@@ -106,14 +107,18 @@ struct TaskDetailView: View {
                         .focused($focus, equals: .title)
                         .submitLabel(.done)
                         .onSubmit { focus = nil }
+                        .modifier(LinksOverField(text: title, editing: focus == .title, style: .titleLarge, color: Palette.onSurface) { focus = .title })
                         .padding(.top, 8)
                 }
+                LimitNotice(tooLong(title, limit: MaxLength.title))
                 TextField("Add a description", text: $description, axis: .vertical)
                     .textStyle(.bodyMedium)
                     .foregroundStyle(Palette.muted)
                     .focused($focus, equals: .description)
                     .lineLimit(1...12)
+                    .modifier(LinksOverField(text: description, editing: focus == .description, style: .bodyMedium, color: Palette.muted) { focus = .description })
                     .frame(minHeight: 36)
+                LimitNotice(tooLong(description, limit: MaxLength.description))
             }
             .padding(.horizontal, 20)
 
@@ -226,7 +231,14 @@ struct TaskDetailView: View {
                     .onSubmit(addSubtask)
             }
             .frame(minHeight: 44)
+            LimitNotice(subtaskProblem(detail))
         }
+    }
+
+    /// The title it would get: what quick add reads out of the text doesn't count.
+    private func subtaskProblem(_ detail: TaskDetail) -> String? {
+        let title = parseQuickAddPreview(newSubtask, today: model.today.iso, projectNames: detail.projects.map(\.name), labelNames: detail.labels.map(\.name)).parsed.content
+        return tooLong(title, limit: MaxLength.title)
     }
 
     // MARK: Actions
@@ -237,17 +249,20 @@ struct TaskDetailView: View {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let task = detail?.task else { return }
         if trimmed.isEmpty { title = task.content; return }
+        if tooLong(trimmed, limit: MaxLength.title) != nil { return }
         if trimmed != task.content { edit(TaskEdit(content: trimmed)) }
     }
 
     private func saveDescription() {
         guard let task = detail?.task else { return }
         let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tooLong(trimmed, limit: MaxLength.description) != nil { return }
         if trimmed != task.description { edit(TaskEdit(description: trimmed)) }
     }
 
     private func addSubtask() {
-        guard let task = detail?.task else { return }
+        guard let detail, subtaskProblem(detail) == nil else { return }
+        let task = detail.task
         let text = newSubtask
         newSubtask = ""
         TaskActions(model).quickAdd(text, projectId: task.projectId, sectionId: task.sectionId, parentId: task.id, announce: false)
