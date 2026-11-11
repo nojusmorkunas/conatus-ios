@@ -1,0 +1,56 @@
+# Runs the checks from CONTRIBUTING.md: the ConatusKit tests on the Mac, then a build of the app,
+# the widget and the share extension for the simulator. The sync tests that need a running server
+# are skipped here, because CONATUS_TEST_SERVER isn't set.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request cancels the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The Xcode the app is developed with. GitHub offers Xcode 27 on its xcode-27 image, a preview.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  check:
+    name: Test and build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Generate the project
+        run: |
+          brew install xcodegen
+          xcodegen
+
+      - name: Test ConatusKit
+        working-directory: ConatusKit
+        run: swift test
+
+      # Runs even when the tests failed, so one run reports both.
+      - name: Build the app
+        if: ${{ !cancelled() }}
+        run: >
+          xcodebuild build
+          -project Conatus.xcodeproj
+          -scheme Conatus
+          -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest'
+          -derivedDataPath build
+          CODE_SIGNING_ALLOWED=NO
+          COMPILER_INDEX_STORE_ENABLE=NO
