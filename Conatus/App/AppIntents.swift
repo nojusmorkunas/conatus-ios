@@ -17,7 +17,9 @@ struct AddTaskIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let hold = BackgroundWork.shared.begin()
         defer { hold.end() }
-        let container = AppContainer.shared
+        guard let container = AppContainer.shared else {
+            return .result(dialog: "Conatus can't open your tasks. Open the app to see why.")
+        }
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // An empty answer asks again, rather than adding a task the server would turn down.
         guard !spoken.isEmpty else { throw $text.needsValueError("What's the task?") }

@@ -18,7 +18,7 @@ struct CompleteTaskIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        let db = SharedData.openDatabase()
+        let db = try SharedData.openDatabase()
         let store = SharedData.store()
         if let task = try await db.read({ [taskId] in try $0.tasks.get(taskId) }), !task.isCompleted {
             _ = try await SharedData.writes(db: db, store: store).complete(task)

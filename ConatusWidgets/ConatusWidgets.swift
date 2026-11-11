@@ -44,10 +44,13 @@ struct TodayProvider: TimelineProvider {
     private func entry() async -> TodayEntry {
         let store = SharedData.store()
         let today = store.today()
-        let ready = store.session != .noServer
-        let state = try? await SharedData.openDatabase().read { try TodayState.fetch($0, today: today) }
+        // A database that won't open says to open the app, which explains, rather than "Nothing due today".
+        guard store.session != .noServer, let db = try? SharedData.openDatabase() else {
+            return TodayEntry(date: Date(), today: today, rows: [], open: 0, ready: false)
+        }
+        let state = try? await db.read { try TodayState.fetch($0, today: today) }
         let rows = (state?.overdue ?? []) + (state?.dueToday ?? [])
-        return TodayEntry(date: Date(), today: today, rows: rows, open: rows.count, ready: ready)
+        return TodayEntry(date: Date(), today: today, rows: rows, open: rows.count, ready: true)
     }
 }
 

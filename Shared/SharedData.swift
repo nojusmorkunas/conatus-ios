@@ -16,13 +16,10 @@ nonisolated enum SharedData {
 
     static var databaseURL: URL { folder.appendingPathComponent("conatus.sqlite") }
 
-    static func openDatabase() -> ConatusDatabase {
-        do {
-            return try ConatusDatabase.open(at: databaseURL)
-        } catch {
-            // A database that can't open is a broken install; a fresh in-memory one keeps things usable.
-            return try! ConatusDatabase.inMemory()
-        }
+    /// Opens the shared database, applying any migrations. When it can't open, the caller stops and
+    /// says so: the file is left as it is, so a later version that can open it finds everything.
+    static func openDatabase() throws -> ConatusDatabase {
+        try ConatusDatabase.open(at: databaseURL)
     }
 
     /// Settings for an extension, which reads the account but never needs the token.

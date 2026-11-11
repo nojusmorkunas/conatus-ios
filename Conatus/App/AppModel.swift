@@ -49,7 +49,7 @@ final class AppModel {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
-    init(container: AppContainer = .shared) {
+    init(container: AppContainer) {
         self.container = container
         let store = container.store
         session = store.session
