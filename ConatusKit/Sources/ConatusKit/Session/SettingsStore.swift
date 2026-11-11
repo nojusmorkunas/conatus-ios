@@ -49,8 +49,17 @@ public enum Session: Equatable, Sendable {
 
 /// Where a secret lives: the Keychain on the phone, memory in tests.
 public protocol SecretStore: Sendable {
-    func get() -> String?
+    func read() -> SecretRead
     func set(_ value: String?)
+}
+
+/// What reading a secret found.
+public enum SecretRead: Equatable, Sendable {
+    case found(String)
+    /// It's not there.
+    case missing
+    /// It couldn't be read right now, as before the phone's first unlock. It may well be there.
+    case unavailable
 }
 
 /// A generic password in the Keychain, readable after the first unlock so background sync works.
@@ -67,13 +76,21 @@ public struct KeychainSecret: SecretStore {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
-    public func get() -> String? {
+    public func read() -> SecretRead {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        switch SecItemCopyMatching(request as CFDictionary, &result) {
+        case errSecSuccess:
+            guard let data = result as? Data, let text = String(data: data, encoding: .utf8) else { return .unavailable }
+            return .found(text)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            // errSecInteractionNotAllowed before the first unlock, among others: not an answer about the item.
+            return .unavailable
+        }
     }
 
     public func set(_ value: String?) {
@@ -92,7 +109,7 @@ public final class MemorySecret: SecretStore, @unchecked Sendable {
 
     public init(_ value: String? = nil) { self.value = value }
 
-    public func get() -> String? { lock.withLock { value } }
+    public func read() -> SecretRead { lock.withLock { value.map(SecretRead.found) ?? .missing } }
     public func set(_ value: String?) { lock.withLock { self.value = value } }
 }
 
@@ -174,14 +191,36 @@ public final class SettingsStore: @unchecked Sendable {
     /// Today in the account's time zone.
     public func today(now: Date = Date()) -> LocalDate { todayIn(timezone, now: now) }
 
-    /// The device token, or nil when signed out or when the Keychain has lost it.
+    /// The device token, or nil when signed out, when the Keychain has lost it, or when it can't be read yet.
     public func token() -> String? {
         lock.withLock {
-            if !tokenLoaded {
-                cachedToken = defaults.bool(forKey: Keys.hasToken) ? secret.get() : nil
+            if tokenLoaded { return cachedToken }
+            guard defaults.bool(forKey: Keys.hasToken) else {
                 tokenLoaded = true
+                return nil
+            }
+            switch secret.read() {
+            case let .found(token):
+                cachedToken = token
+                tokenLoaded = true
+            case .missing:
+                cachedToken = nil
+                tokenLoaded = true
+            case .unavailable:
+                // Nothing cached: it can be read once the phone has been unlocked.
+                return nil
             }
             return cachedToken
+        }
+    }
+
+    /// True when the account is signed in here but the Keychain doesn't have its token, so nothing
+    /// can sync until it signs in again. Only the app may act on this: an extension can't see the
+    /// app's Keychain, so to it the token always looks lost.
+    public var tokenLost: Bool {
+        lock.withLock {
+            guard defaults.bool(forKey: Keys.hasToken), cachedToken == nil else { return false }
+            return secret.read() == .missing
         }
     }
 

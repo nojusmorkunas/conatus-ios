@@ -30,6 +30,10 @@ struct ShareView: View {
     @State private var saving = false
     private let store = SharedData.store()
 
+    private var tooLongProblem: String? {
+        context.flatMap { tooLong($0.preview(text).parsed.content, limit: MaxLength.title) }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
@@ -38,8 +42,8 @@ struct ShareView: View {
                         .font(.conatus(.bodyMedium)).foregroundStyle(Palette.onSurfaceVariant)
                 } else if let context {
                     QuickAddField(text: $text, context: context, onSubmit: add)
-                    Text("Dates, repeats, #project, @label and p1 to p4 are read from the text.")
-                        .font(.conatus(.bodySmall)).foregroundStyle(Palette.onSurfaceVariant)
+                    Text(tooLongProblem ?? "Dates, repeats, #project, @label and p1 to p4 are read from the text.")
+                        .font(.conatus(.bodySmall)).foregroundStyle(tooLongProblem == nil ? Palette.onSurfaceVariant : Palette.error)
                     QuickAddChips(text: text, context: context, into: "Inbox")
                 }
                 if let problem { Text(problem).font(.conatus(.bodySmall)).foregroundStyle(Palette.error) }
@@ -52,7 +56,7 @@ struct ShareView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { finish() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add", action: add).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                    Button("Add", action: add).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving || tooLongProblem != nil)
                 }
             }
         }
@@ -83,7 +87,7 @@ struct ShareView: View {
 
     private func add() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !saving else { return }
+        guard !trimmed.isEmpty, !saving, tooLongProblem == nil else { return }
         saving = true
         Task {
             do {

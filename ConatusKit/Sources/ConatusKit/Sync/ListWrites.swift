@@ -64,8 +64,15 @@ public final class ListWrites: Sendable {
             for project in projects.stableSorted(by: { depth($0) < depth($1) }) {
                 try db.changes.add(Self.change(.project, project.id, .create, Self.projectBody(project.name, project.color, project.icon, project.parentId), "Add the project “\(project.name)”"))
             }
+            // A label the account already has is reused, instead of making a second with the same name.
+            let existing = Dictionary(try db.labels.all().filter { !$0.id.isLocalId }.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
             for label in try db.labels.unsent() {
-                try db.changes.add(Self.change(.label, label.id, .create, Self.labelBody(label.name, label.color), "Add the label “\(label.name)”"))
+                if let same = existing[label.name.lowercased()] {
+                    try db.tasks.renameLabel(label.id, same.id)
+                    try db.labels.delete(label.id)
+                } else {
+                    try db.changes.add(Self.change(.label, label.id, .create, Self.labelBody(label.name, label.color), "Add the label “\(label.name)”"))
+                }
             }
             for section in try db.sections.unsent().stableSorted(by: { $0.order < $1.order }) {
                 try db.changes.add(Self.change(.section, section.id, .create, Self.sectionBody(section.projectId, section.name), "Add the section “\(section.name)”"))

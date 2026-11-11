@@ -207,9 +207,13 @@ struct LabelsEditor: View {
                 }
                 Section {
                     HStack {
-                        TextField("New label", text: $newLabel).submitLabel(.done).onSubmit(addLabel)
-                        Button("Add", action: addLabel).disabled(newLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                        TextField("New label", text: $newLabel)
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.done)
+                            .onSubmit(addLabel)
+                        Button("Add", action: addLabel).disabled(!validName(newLabel))
                     }
+                    LimitNotice(tooLong(newLabel, limit: MaxLength.name))
                 }
             }
             .navigationTitle("Labels")
@@ -229,7 +233,7 @@ struct LabelsEditor: View {
 
     private func addLabel() {
         let name = newLabel.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
+        guard validName(name) else { return }
         newLabel = ""
         Task {
             if let label = try? await model.container.lists.createLabel(name: name, color: "gray") {
@@ -248,13 +252,15 @@ struct RemindersEditor: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var picking = false
     @State private var at = Date().addingTimeInterval(3600)
     @State private var denied = false
 
     var body: some View {
-        let zone = model.zone
-        let today = model.today
+        // Reminders go by the phone's clock, the one the person setting them is looking at, whatever the account's time zone.
+        let zone = TimeZone.current
+        let today = LocalDate.today(in: zone, now: Date())
         let choices = reminderChoices(
             dueDate: task.dueDate, dueTime: task.dueTime, zone: zone, now: nowMillis(), existing: Set(reminders.map(\.remindAt))
         ) { timeLabel($0, use24Hour: DueText.use24Hour) }
@@ -298,7 +304,6 @@ struct RemindersEditor: View {
                     }
                     if picking {
                         DatePicker("When", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                            .environment(\.timeZone, zone)
                         Button("Add this reminder") {
                             add(Int64(at.timeIntervalSince1970 * 1000))
                             picking = false
@@ -313,7 +318,10 @@ struct RemindersEditor: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .tint(Palette.primary)
-        .task { denied = await model.container.reminders.permissionStatus() == .denied }
+        // Read again on coming back, from iOS Settings for instance.
+        .task(id: scenePhase) {
+            if scenePhase == .active { denied = await model.container.reminders.permissionStatus() == .denied }
+        }
     }
 
     private func add(_ millis: Int64) {
@@ -337,27 +345,25 @@ struct CommentList: View {
     @Environment(AppModel.self) private var model
     @State private var text = ""
     @State private var editing: CommentEntity?
-    @State private var editText = ""
+    @State private var deleting: CommentEntity?
 
     var body: some View {
+        let problem = tooLong(text, limit: MaxLength.comment)
         VStack(alignment: .leading, spacing: 8) {
             SectionHeading(title: "Comments", count: comments.isEmpty ? nil : comments.count)
             ForEach(comments) { comment in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(comment.content).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface)
-                        Text(momentLabel(instantToMillis(comment.createdAt), zone: zone, today: today))
+                        Text(linkified(comment.content)).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface).tint(Palette.primary)
+                        Text(momentLabel(instantToMillis(comment.createdAt), zone: zone, today: today) + (comment.updatedAt != comment.createdAt ? ", edited" : ""))
                             .textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
                     }
                     Spacer()
                     // A comment is the user's own when it's theirs on the server, or written here before one.
                     if comment.userId == nil || comment.userId == me {
                         Menu {
-                            Button("Edit") {
-                                editText = comment.content
-                                editing = comment
-                            }
-                            Button("Delete", role: .destructive) { Task { try? await model.container.notes.deleteComment(comment) } }
+                            Button("Edit") { editing = comment }
+                            Button("Delete", role: .destructive) { deleting = comment }
                         } label: {
                             Image(systemName: "ellipsis").foregroundStyle(Palette.onSurfaceVariant).frame(width: 36, height: 30)
                         }
@@ -381,21 +387,75 @@ struct CommentList: View {
                     } label: {
                         Image(systemName: "paperplane.fill").frame(width: 40, height: 40)
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || problem != nil)
                     .accessibilityLabel("Send comment")
+                }
+                LimitNotice(problem)
+            }
+        }
+        .sheet(item: $editing) { comment in
+            CommentEditor(comment: comment) { text in
+                Task { try? await model.container.notes.editComment(comment, content: text) }
+            }
+        }
+        .confirmationDialog(
+            "Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible, presenting: deleting
+        ) { comment in
+            Button("Delete", role: .destructive) { Task { try? await model.container.notes.deleteComment(comment) } }
+        } message: { _ in
+            Text("This can't be undone.")
+        }
+    }
+}
+
+/// Edits a comment, with room for more than a line.
+private struct CommentEditor: View {
+    let comment: CommentEntity
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(comment: CommentEntity, onSave: @escaping (String) -> Void) {
+        self.comment = comment
+        self.onSave = onSave
+        _text = State(initialValue: comment.content)
+    }
+
+    var body: some View {
+        let problem = tooLong(text, limit: MaxLength.comment)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Comment", text: $text, axis: .vertical)
+                        .lineLimit(4...12)
+                        .focused($focused)
+                    LimitNotice(problem)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Palette.sheet)
+            .navigationTitle("Edit comment")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(trimmed)
+                        dismiss()
+                    }
+                    .disabled(trimmed.isEmpty || problem != nil)
                 }
             }
         }
-        .alert("Edit comment", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            TextField("Comment", text: $editText)
-            Button("Cancel", role: .cancel) { editing = nil }
-            Button("Save") {
-                if let comment = editing {
-                    let trimmed = editText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { Task { try? await model.container.notes.editComment(comment, content: trimmed) } }
-                }
-                editing = nil
-            }
+        .tint(Palette.primary)
+        .presentationDetents([.medium, .large])
+        .task {
+            try? await Task.sleep(for: .milliseconds(150))
+            focused = true
         }
     }
 }

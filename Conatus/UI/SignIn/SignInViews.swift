@@ -183,9 +183,10 @@ struct SignInView: View {
 struct UnsentAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var asking = false
+    @State private var uploading = false
 
     func body(content: Content) -> some View {
-        let show = model.session.isSignedIn && model.unsentCount > 0 && model.lastSyncAt != nil
+        let show = model.session.isSignedIn && model.unsentCount > 0 && model.lastSyncAt != nil && !uploading
         content
             .task(id: show) {
                 // Only things that stay unsent: a write in progress can leave one for a moment.
@@ -198,7 +199,11 @@ struct UnsentAlert: ViewModifier {
             }
             .alert("Add this iPhone's tasks?", isPresented: $asking) {
             Button("Add them") {
+                uploading = true
                 Task {
+                    defer { uploading = false }
+                    // So the labels already in the account are known, however soon this is tapped.
+                    await model.container.scheduler.now()
                     // Projects, sections and labels first, so the tasks in them have somewhere to go.
                     try? await model.container.lists.upload()
                     try? await model.container.writes.upload()

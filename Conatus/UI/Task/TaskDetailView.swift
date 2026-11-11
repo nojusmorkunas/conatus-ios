@@ -24,9 +24,13 @@ struct TaskDetailView: View {
     @State private var editor: TaskEditor?
     @State private var newSubtask = ""
     @State private var confirmingDelete = false
+    /// Tasks left by opening a sub-task, most recent last, to go back to.
+    @State private var trail: [Visit] = []
+    @State private var keyboardUp = false
     @FocusState private var focus: Field?
 
     private enum Field { case title, description, subtask }
+    private struct Visit { let id: String; let title: String }
 
     init(taskId: String, inSheet: Bool = true) {
         self.taskId = taskId
@@ -42,18 +46,29 @@ struct TaskDetailView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(inSheet ? Palette.sheet : Palette.background)
+        // A sheet opens half-height, so the actions stay in reach below the scrolling part, except when typing needs the room.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if inSheet, !keyboardUp, let detail { actions(detail.row).background(Palette.sheet) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .observing(model.db, id: id, { [id] db in try TaskDetail.fetch(db, taskId: id) }) { value in
             guard let value else {
                 // The server just created it under its own id: follow it. Otherwise it's gone.
                 if let renamed = model.container.outbox.renamedTo(id) {
                     id = renamed
                 } else if loaded {
+                    leave()
+                } else {
+                    // A link to something this iPhone doesn't have.
+                    model.undo.show("This task isn't on this iPhone any more.")
                     dismiss()
                 }
                 return
             }
-            if focus != .title { title = value.task.content }
-            if focus != .description { description = value.task.description }
+            // Text too long to save stays where it was typed, so it isn't lost.
+            if focus != .title, tooLong(title, limit: MaxLength.title) == nil { title = value.task.content }
+            if focus != .description, tooLong(description, limit: MaxLength.description) == nil { description = value.task.description }
             detail = value
             loaded = true
         }
@@ -64,7 +79,7 @@ struct TaskDetailView: View {
         .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 TaskActions(model).delete(id)
-                dismiss()
+                leave()
             }
         } message: {
             Text("It goes to Trash with its sub-tasks, where it can be restored.")
@@ -88,12 +103,18 @@ struct TaskDetailView: View {
                 ConflictNotice(conflict: conflict, task: detail.task, labels: detail.labels, today: today).padding(16)
             }
             VStack(alignment: .leading, spacing: 4) {
-                if let project = row.project {
-                    HStack(spacing: 8) {
-                        ProjectIcon(project: project, size: 14)
-                        Text(project.name).textStyle(.bodyMedium).foregroundStyle(Palette.muted)
+                if let previous = trail.last {
+                    Button {
+                        trail.removeLast()
+                        id = previous.id
+                    } label: {
+                        Label(previous.title, systemImage: "chevron.backward")
+                            .textStyle(.bodyMedium)
+                            .foregroundStyle(Palette.onSurfaceVariant)
+                            .lineLimit(1)
                     }
-                    .padding(.top, inSheet ? 20 : 8)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back to \(previous.title)")
                 }
                 HStack(alignment: .top, spacing: 0) {
                     TaskCheckbox(priority: row.priority, checked: row.done, title: row.title) { on in
@@ -106,15 +127,21 @@ struct TaskDetailView: View {
                         .focused($focus, equals: .title)
                         .submitLabel(.done)
                         .onSubmit { focus = nil }
+                        .onChange(of: title) { old, new in keepOnOneLine(old, new) }
+                        .modifier(LinksOverField(text: title, editing: focus == .title, style: .titleLarge, color: Palette.onSurface) { focus = .title })
                         .padding(.top, 8)
                 }
+                LimitNotice(tooLong(title, limit: MaxLength.title))
                 TextField("Add a description", text: $description, axis: .vertical)
                     .textStyle(.bodyMedium)
                     .foregroundStyle(Palette.muted)
                     .focused($focus, equals: .description)
                     .lineLimit(1...12)
+                    .modifier(LinksOverField(text: description, editing: focus == .description, style: .bodyMedium, color: Palette.muted) { focus = .description })
                     .frame(minHeight: 36)
+                LimitNotice(tooLong(description, limit: MaxLength.description))
             }
+            .padding(.top, inSheet ? 20 : 8)
             .padding(.horizontal, 20)
 
             FlowLayout(spacing: 8, lineSpacing: 8) { chips(detail) }
@@ -130,21 +157,25 @@ struct TaskDetailView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            HStack(spacing: 10) {
-                Button("Delete") { confirmingDelete = true }
-                    .buttonStyle(.conatusOutlined(tint: Palette.error))
-                    .fixedSize()
-                Button("Reschedule") { editor = .date }
-                    .buttonStyle(.conatusOutlined)
-                Button {
-                    if row.done { TaskActions(model).reopen(id) } else { complete() }
-                } label: {
-                    Label(row.done ? "Reopen" : "Complete", systemImage: row.done ? "arrow.uturn.backward" : "checkmark")
-                }
-                .buttonStyle(.conatusPrimary)
-            }
-            .padding(16)
+            if !inSheet { actions(row) }
         }
+    }
+
+    private func actions(_ row: TaskRow) -> some View {
+        HStack(spacing: 10) {
+            Button("Delete") { confirmingDelete = true }
+                .buttonStyle(.conatusOutlined(tint: Palette.error))
+                .fixedSize()
+            Button("Reschedule") { editor = .date }
+                .buttonStyle(.conatusOutlined)
+            Button {
+                if row.done { TaskActions(model).reopen(id) } else { complete() }
+            } label: {
+                Label(row.done ? "Reopen" : "Complete", systemImage: row.done ? "arrow.uturn.backward" : "checkmark")
+            }
+            .buttonStyle(.conatusPrimary)
+        }
+        .padding(16)
     }
 
     // MARK: Properties
@@ -191,13 +222,16 @@ struct TaskDetailView: View {
 
     private func remindersText(_ reminders: [ReminderEntity]) -> String {
         guard let first = reminders.min(by: { $0.remindAt < $1.remindAt }) else { return "Reminders" }
-        let label = momentLabel(first.remindAt, zone: model.zone, today: model.today)
+        // Reminders go by the phone's clock, whatever the account's time zone.
+        let zone = TimeZone.current
+        let label = momentLabel(first.remindAt, zone: zone, today: LocalDate.today(in: zone, now: Date()))
         return reminders.count == 1 ? label : "\(label) and \(reminders.count - 1) more"
     }
 
     // MARK: Sub-tasks
 
     @ViewBuilder private func subtasks(_ detail: TaskDetail) -> some View {
+        let row = detail.row
         VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: "Sub-tasks", count: detail.subtasks.isEmpty ? nil : detail.subtasks.count)
             ForEach(detail.subtasks) { sub in
@@ -213,7 +247,10 @@ struct TaskDetailView: View {
                     Spacer()
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { id = sub.id }
+                .onTapGesture {
+                    trail.append(Visit(id: id, title: row.title))
+                    id = sub.id
+                }
             }
             HStack(spacing: 10) {
                 Image(systemName: "plus").foregroundStyle(Palette.onSurfaceVariant).frame(width: 20)
@@ -224,28 +261,49 @@ struct TaskDetailView: View {
                     .onSubmit(addSubtask)
             }
             .frame(minHeight: 44)
+            LimitNotice(subtaskProblem(detail))
         }
+    }
+
+    /// The title it would get: what quick add reads out of the text doesn't count.
+    private func subtaskProblem(_ detail: TaskDetail) -> String? {
+        let title = parseQuickAddPreview(newSubtask, today: model.today.iso, projectNames: detail.projects.map(\.name), labelNames: detail.labels.map(\.name)).parsed.content
+        return tooLong(title, limit: MaxLength.title)
     }
 
     // MARK: Actions
 
     private func edit(_ edit: TaskEdit) { TaskActions(model).edit(id, edit) }
 
+    /// A title is one line, even though the field wraps. Return ends the editing, and a pasted line break becomes a space.
+    private func keepOnOneLine(_ old: String, _ new: String) {
+        guard new.contains(where: \.isNewline) else { return }
+        if new.count == old.count + 1 {
+            title = old
+            focus = nil
+        } else {
+            title = new.components(separatedBy: .newlines).joined(separator: " ")
+        }
+    }
+
     private func saveTitle() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let task = detail?.task else { return }
         if trimmed.isEmpty { title = task.content; return }
+        if tooLong(trimmed, limit: MaxLength.title) != nil { return }
         if trimmed != task.content { edit(TaskEdit(content: trimmed)) }
     }
 
     private func saveDescription() {
         guard let task = detail?.task else { return }
         let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tooLong(trimmed, limit: MaxLength.description) != nil { return }
         if trimmed != task.description { edit(TaskEdit(description: trimmed)) }
     }
 
     private func addSubtask() {
-        guard let task = detail?.task else { return }
+        guard let detail, subtaskProblem(detail) == nil else { return }
+        let task = detail.task
         let text = newSubtask
         newSubtask = ""
         TaskActions(model).quickAdd(text, projectId: task.projectId, sectionId: task.sectionId, parentId: task.id, announce: false)
@@ -257,12 +315,17 @@ struct TaskDetailView: View {
             guard let task = try? await model.db.read({ [id] in try $0.tasks.get(id) }), !task.isCompleted,
                   let completion = try? await model.container.writes.complete(task) else { return }
             TaskActions(model).completed(completion)
-            if task.recurrence == nil || task.dueDate == nil { dismiss() }
+            if task.recurrence == nil || task.dueDate == nil { leave() }
         }
+    }
+
+    /// Back to the task this one was opened from, or out of the details.
+    private func leave() {
+        if let previous = trail.popLast() { id = previous.id } else { dismiss() }
     }
 }
 
-/// "Today 9:00 AM", "Tomorrow 14:30" or "24 Oct 9:00 AM" for an instant, in the account's zone.
+/// "Today 9:00 AM", "Tomorrow 14:30" or "24 Oct 9:00 AM" for an instant, in [zone].
 func momentLabel(_ millis: Int64, zone: TimeZone, today: LocalDate) -> String {
     let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
     var calendar = Calendar(identifier: .gregorian)

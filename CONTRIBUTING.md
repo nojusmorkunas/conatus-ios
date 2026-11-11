@@ -42,6 +42,8 @@ That starts the server on port 3000. `npm run db:seed` fills it with demo projec
 xcodebuild -project Conatus.xcodeproj -scheme Conatus -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
 
+GitHub Actions runs both on every pull request and on every push to `main`, without a server.
+
 `swift test` runs the ConatusKit tests on the Mac, without a simulator. With a seeded server running, the sync tests run against it too. They sign in as `admin`, round-trip changes and a conflict through the whole sync engine, and leave their tasks in Trash:
 
 ```bash

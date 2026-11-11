@@ -61,7 +61,7 @@ struct TaskMeta: View {
                 if let due = row.due {
                     let color = DueText.color(due, today: today)
                     HStack(spacing: 3) {
-                        if row.recurring { Image(systemName: "repeat").font(.system(size: 11)).foregroundStyle(color) }
+                        if row.recurring { Image(systemName: "repeat").font(.icon(11)).foregroundStyle(color) }
                         item("calendar", DueText.label(row, today: today) ?? "", color)
                     }
                 }
@@ -77,7 +77,7 @@ struct TaskMeta: View {
 
     private func item(_ symbol: String, _ text: String, _ color: Color, tint: Color? = nil) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(tint ?? color)
+            Image(systemName: symbol).font(.icon(11)).foregroundStyle(tint ?? color)
             Text(text).font(.conatus(.labelSmall)).foregroundStyle(color).lineLimit(1)
         }
     }
@@ -145,7 +145,7 @@ struct TaskRowView: View {
             }
             if selected {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 20))
+                    .font(.icon(20))
                     .foregroundStyle(Palette.primary)
                     .padding(.top, 12)
                     .padding(.leading, 8)

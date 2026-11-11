@@ -21,6 +21,8 @@ struct QuickAddField: UIViewRepresentable {
     let context: QuickAddContext
     var placeholder = "Task name"
     var onSubmit: () -> Void
+    /// The height the whole text would take, which can be more than it's given.
+    var onFittedHeight: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> UITextView {
         let view = PlaceholderTextView()
@@ -50,7 +52,12 @@ struct QuickAddField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 300
         let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: max(size.height, 28))
+        let fitted = max(size.height, 28)
+        // With less room than the text needs, it scrolls inside the field and what's around it stays in view.
+        let height = min(fitted, max(proposal.height ?? .infinity, Self.font.lineHeight))
+        uiView.isScrollEnabled = fitted > height + 0.5
+        if let report = onFittedHeight { DispatchQueue.main.async { report(fitted) } }
+        return CGSize(width: width, height: height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -90,8 +97,8 @@ struct QuickAddField: UIViewRepresentable {
         }
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            // Return adds the task instead of a new line.
-            if text == "\n" {
+            // Return adds the task instead of a new line. Shift+Return on a keyboard makes one.
+            if text == "\n", (view as? PlaceholderTextView)?.insertingNewLine != true {
                 parent.onSubmit()
                 return false
             }
@@ -106,7 +113,40 @@ private final class PlaceholderTextView: UITextView {
         didSet { label.text = placeholder }
     }
 
+    /// Shift+Return is typing this line break, so it isn't taken for submitting.
+    fileprivate var insertingNewLine = false
+
     private let label = UILabel()
+
+    // Shift+Return on a hardware keyboard: a new line, where Return alone adds the task. The key
+    // is taken before the text system sees it, which would only report a line break either way.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: Self.isShiftReturn) {
+            insertNewLine()
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: Self.isShiftReturn) { return }
+        super.pressesEnded(presses, with: event)
+    }
+
+    private static func isShiftReturn(_ press: UIPress) -> Bool {
+        guard let key = press.key else { return false }
+        return (key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter) && key.modifierFlags.contains(.shift)
+    }
+
+    private func insertNewLine() {
+        let range = selectedRange
+        insertingNewLine = true
+        defer { insertingNewLine = false }
+        guard delegate?.textView?(self, shouldChangeTextIn: range, replacementText: "\n") ?? true else { return }
+        textStorage.replaceCharacters(in: range, with: "\n")
+        selectedRange = NSRange(location: range.location + 1, length: 0)
+        delegate?.textViewDidChange?(self)
+    }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)

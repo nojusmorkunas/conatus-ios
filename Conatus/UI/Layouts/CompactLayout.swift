@@ -18,6 +18,7 @@ struct CompactLayout: View {
     @State private var todayCount = 0
     @State private var calendar = false
     @State private var jumping = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -53,6 +54,7 @@ struct CompactLayout: View {
             model.selection.clear()
             inline.expanded = nil
         }
+        .onChange(of: path) { model.selection.clear() }
         .observing(model.db, id: model.today, { [today = model.today] db in
             let lookups = try RowLookups.fetch(db)
             let open = try db.tasks.dueBy(today.iso).count
@@ -60,13 +62,15 @@ struct CompactLayout: View {
         }) { value in
             lookups = value.0
             todayCount = value.1
+            // A project made here took the server's id: the tab goes with it.
+            if case let .project(id) = tab, let renamed = model.container.outbox.renamedTo(id) { tab = .project(renamed) }
         }
-        .onAppear {
-            switch model.appearance.start {
+        .task {
+            switch await model.claimStart() {
             case .today: tab = .today
             case .upcoming: tab = .upcoming
-            case .inbox:
-                if let inbox = lookups?.projects.first(where: \.isInbox) { tab = .project(inbox.id) }
+            case let .inbox(id): tab = .project(id)
+            case nil: break
             }
         }
     }
@@ -79,7 +83,6 @@ struct CompactLayout: View {
             TodayList(showDate: false, rule: true)
                 .navigationTitle("Today")
                 .toolbar { headerTools(count: todayCount) }
-                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton(QuickAddTarget(into: "Inbox")) }
         case .upcoming:
             UpcomingList(calendar: $calendar, rule: true)
                 .navigationTitle("Upcoming")
@@ -90,9 +93,8 @@ struct CompactLayout: View {
                     }
                     headerTools(count: nil)
                 }
-                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton(QuickAddTarget(into: "Inbox")) }
         case let .project(id):
-            ListPage(page: .project(id))
+            ListPage(page: .project(id), showsAddButton: false, onGone: { tab = .today })
                 .toolbar { headerTools(count: nil) }
         }
     }
@@ -106,22 +108,25 @@ struct CompactLayout: View {
         }
     }
 
-    private func addButton(_ target: QuickAddTarget) -> some View {
-        Group {
-            if !model.selection.active {
-                Button { router.open(.quickAdd(target)) } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(Palette.onPrimary)
-                        .frame(width: 56, height: 56)
-                        .background(Palette.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                }
-                .accessibilityLabel("Add task")
-                .padding(.trailing, 20)
-                .padding(.bottom, 12)
-            }
+    /// In the tab strip, because floating over the list it covers the dates down the right edge.
+    private var addButton: some View {
+        Button { router.open(.quickAdd(addTarget)) } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Palette.onPrimary)
+                .frame(width: 40, height: 40)
+                .background(Palette.primary, in: .conatusMedium)
         }
+        .accessibilityLabel("Add task")
+        .padding(.trailing, 8)
+    }
+
+    /// The project on screen, else the Inbox (or what the task's text names).
+    private var addTarget: QuickAddTarget {
+        if case let .project(id) = tab, let project = lookups?.project(id) {
+            return QuickAddTarget(projectId: id, into: project.name)
+        }
+        return QuickAddTarget(into: "Inbox")
     }
 
     // MARK: Tabs
@@ -142,10 +147,16 @@ struct CompactLayout: View {
                         }
                         .padding(.horizontal, 8)
                     }
-                    .onChange(of: tab) { withAnimation { proxy.scrollTo(tab, anchor: .center) } }
+                    .onChange(of: tab) {
+                        if reduceMotion { proxy.scrollTo(tab, anchor: .center) } else { withAnimation { proxy.scrollTo(tab, anchor: .center) } }
+                    }
+                    // A link can open a tab before the strip has its projects.
+                    .onChange(of: lookups?.projects.count) { proxy.scrollTo(tab, anchor: .center) }
+                    .onAppear { proxy.scrollTo(tab, anchor: .center) }
                 }
                 Button { jumping = true } label: { Image(systemName: "list.bullet").frame(width: 48, height: 48) }
                     .accessibilityLabel("All lists")
+                addButton
             }
             .foregroundStyle(Palette.onSurface)
         }

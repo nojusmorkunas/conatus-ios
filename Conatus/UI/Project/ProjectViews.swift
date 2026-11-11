@@ -8,6 +8,8 @@ import SwiftUI
 struct ProjectDirectory: View {
     let onOpen: (Page) -> Void
     var selected: Page?
+    /// Off when the screen's own title already says Projects.
+    var showsProjectsHeading = true
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -15,7 +17,7 @@ struct ProjectDirectory: View {
 
     var body: some View {
         ConatusList {
-            directoryHeading("Projects", add: "New project") { router.open(.newProject) }
+            if showsProjectsHeading { directoryHeading("Projects", add: "New project") { router.open(.newProject) } }
             if let lookups {
                 ForEach(lookups.projects.inTreeOrder(), id: \.project.id) { project, depth in
                     DirectoryLine(
@@ -71,6 +73,8 @@ private enum ListEntry: Identifiable, Hashable {
 struct ListPage: View {
     let page: Page
     var showsAddButton = true
+    /// Where to go when the list goes away, for a page at the root of its stack, which can't be dismissed.
+    var onGone: (() -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -79,8 +83,11 @@ struct ListPage: View {
     @State private var entries: [ListEntry] = []
     @State private var naming: SectionNaming?
     @State private var confirmingDelete = false
+    @State private var deletingSection: SectionEntity?
+    /// The id the server gave a project made on this phone, followed so the page stays open.
+    @State private var serverId: String?
 
-    private var projectId: String? { if case let .project(id) = page { model.container.outbox.renamedTo(id) ?? id } else { nil } }
+    private var projectId: String? { if case let .project(id) = page { serverId ?? model.container.outbox.renamedTo(id) ?? id } else { nil } }
     private var labelId: String? { if case let .label(id) = page { model.container.outbox.renamedTo(id) ?? id } else { nil } }
 
     var body: some View {
@@ -122,10 +129,16 @@ struct ListPage: View {
                     .padding(.bottom, 12)
             }
         }
-        .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
-            TextField("Name", text: Binding(get: { naming?.text ?? "" }, set: { naming?.text = $0 }))
-            Button("Cancel", role: .cancel) { naming = nil }
-            Button(naming?.action ?? "Save") { saveName() }
+        .sheet(item: $naming) { naming in
+            SectionNameSheet(naming: naming) { save(naming, name: $0) }
+        }
+        .confirmationDialog(
+            "Delete “\(deletingSection?.name ?? "")”?", isPresented: Binding(get: { deletingSection != nil }, set: { if !$0 { deletingSection = nil } }),
+            titleVisibility: .visible, presenting: deletingSection
+        ) { section in
+            Button("Delete", role: .destructive) { Task { try? await model.container.lists.deleteSection(section) } }
+        } message: { _ in
+            Text("Its tasks go to Trash.")
         }
         .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { deleteList() }
@@ -139,9 +152,19 @@ struct ListPage: View {
             entries = value.groups.flatMap { group in
                 (group.section.map { [ListEntry.heading($0, count: group.rows.count)] } ?? []) + group.rows.map(ListEntry.task)
             }
-            // The list was archived, deleted or never existed here.
-            if value.project == nil && value.label == nil { dismiss() }
+            guard value.project == nil && value.label == nil else { return }
+            // The server just created it under its own id: follow it. Otherwise the list was
+            // archived, deleted, removed by a sync, or never existed here.
+            if case let .project(id) = page, let renamed = model.container.outbox.renamedTo(id), renamed != serverId {
+                serverId = renamed
+            } else {
+                leave()
+            }
         }
+    }
+
+    private func leave() {
+        if let onGone { onGone() } else { dismiss() }
     }
 
     @ViewBuilder private func listContent(_ state: ListState, today: LocalDate) -> some View {
@@ -166,7 +189,7 @@ struct ListPage: View {
             sectionHeading(section, count: count, state: state)
                 .moveDisabled(true)
         case let .task(tree):
-            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth)
+            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth, draggable: projectId != nil && tree.depth == 0)
                 .moveDisabled(projectId == nil || tree.depth > 0 || model.selection.active)
         }
     }
@@ -200,7 +223,7 @@ struct ListPage: View {
                 }
                 if !project.isInbox {
                     Divider()
-                    Button { Task { try? await model.container.lists.archiveProject(project, true); dismiss() } } label: { Label("Archive", systemImage: "archivebox") }
+                    Button { Task { try? await model.container.lists.archiveProject(project, true); leave() } } label: { Label("Archive", systemImage: "archivebox") }
                     Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete project", systemImage: "trash") }
                 }
             } else if let label = state?.label {
@@ -224,7 +247,7 @@ struct ListPage: View {
                 if index > 0 { Button { moveSection(section, up: true, sections: sections) } label: { Label("Move up", systemImage: "arrow.up") } }
                 if index < sections.count - 1 { Button { moveSection(section, up: false, sections: sections) } label: { Label("Move down", systemImage: "arrow.down") } }
                 Button { Task { try? await model.container.lists.archiveSection(section, true) } } label: { Label("Archive", systemImage: "archivebox") }
-                Button(role: .destructive) { Task { try? await model.container.lists.deleteSection(section) } } label: { Label("Delete", systemImage: "trash") }
+                Button(role: .destructive) { deletingSection = section } label: { Label("Delete", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Palette.onSurfaceVariant).frame(width: 44, height: 36)
             }
@@ -271,11 +294,7 @@ struct ListPage: View {
         Task { try? await model.container.lists.placeSection(section, after: after?.id, order: keyBetween(after?.order, next?.order)) }
     }
 
-    private func saveName() {
-        guard let naming else { return }
-        let name = naming.text.trimmingCharacters(in: .whitespaces)
-        self.naming = nil
-        guard !name.isEmpty else { return }
+    private func save(_ naming: SectionNaming, name: String) {
         Task {
             if let section = naming.section {
                 try? await model.container.lists.renameSection(section, name: name)
@@ -289,16 +308,55 @@ struct ListPage: View {
         Task {
             if let project = state?.project { try? await model.container.lists.deleteProject(project) }
             if let label = state?.label { try? await model.container.lists.deleteLabel(label) }
-            dismiss()
+            leave()
         }
     }
 }
 
-private struct SectionNaming {
+private struct SectionNaming: Identifiable {
+    let id = UUID()
     var title: String
     var text: String
     var action: String
     var section: SectionEntity?
+}
+
+/// Names a new section or renames one.
+private struct SectionNameSheet: View {
+    let naming: SectionNaming
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+
+    init(naming: SectionNaming, onSave: @escaping (String) -> Void) {
+        self.naming = naming
+        self.onSave = onSave
+        _name = State(initialValue: naming.text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { NameField(name: $name, focusOnOpen: true, onDone: save) }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Palette.sheet)
+            .navigationTitle(naming.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(naming.action, action: save).disabled(!validName(name)) }
+            }
+        }
+        .presentationDetents([.medium])
+        .tint(Palette.primary)
+    }
+
+    private func save() {
+        onSave(name.trimmingCharacters(in: .whitespaces))
+        dismiss()
+    }
 }
 
 extension Array {
@@ -357,6 +415,7 @@ struct BoardView: View {
             }
             .frame(width: 280, alignment: .leading)
         }
+        .refreshable { await model.refresh() }
     }
 }
 
@@ -399,7 +458,7 @@ struct ProjectEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Name", text: $name) }
+                Section { NameField(name: $name, focusOnOpen: projectId == nil, onDone: save) }
                 Section("Colour") { ColorPicker13(selected: $color).padding(.vertical, 4) }
                 Section("Icon") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
@@ -423,7 +482,7 @@ struct ProjectEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(projectId == nil ? "Add" : "Save") { save() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(!validName(name))
                 }
             }
         }
@@ -494,7 +553,7 @@ struct LabelEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Name", text: $name) }
+                Section { NameField(name: $name, focusOnOpen: labelId == nil, capitalization: .never, onDone: save) }
                 Section("Colour") { ColorPicker13(selected: $color).padding(.vertical, 4) }
             }
             .scrollContentBackground(.hidden)
@@ -504,18 +563,8 @@ struct LabelEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(labelId == nil ? "Add" : "Save") {
-                        let trimmed = name.trimmingCharacters(in: .whitespaces)
-                        Task {
-                            if let original {
-                                try? await model.container.lists.editLabel(original, name: trimmed, color: color)
-                            } else {
-                                _ = try? await model.container.lists.createLabel(name: trimmed, color: color)
-                            }
-                            dismiss()
-                        }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button(labelId == nil ? "Add" : "Save", action: save)
+                        .disabled(!validName(name))
                 }
             }
         }
@@ -527,6 +576,18 @@ struct LabelEditor: View {
                 name = label.name
                 color = label.color
             }
+        }
+    }
+
+    private func save() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        Task {
+            if let original {
+                try? await model.container.lists.editLabel(original, name: trimmed, color: color)
+            } else {
+                _ = try? await model.container.lists.createLabel(name: trimmed, color: color)
+            }
+            dismiss()
         }
     }
 }

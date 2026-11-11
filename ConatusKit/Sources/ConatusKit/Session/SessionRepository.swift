@@ -12,10 +12,15 @@ public final class SessionRepository: Sendable {
     private let beforeSignOut: @Sendable (ConatusAPI) async -> Void
     /// Runs once a sign-in is stored, to schedule background sync and the first sync.
     private let afterSignIn: @Sendable () async -> Void
+    /// Runs on every sign-out, once the account's data is gone, to take its reminders off the phone.
+    private let afterSignOut: @Sendable () async -> Void
+    /// Taken turn about with sync, so a sync can't put the old account's data back.
+    private let gate: SyncGate
 
     public init(
-        store: SettingsStore, db: ConatusDatabase, deviceName: String, apiFor: @escaping @Sendable (URL) -> ConatusAPI,
-        beforeSignOut: @escaping @Sendable (ConatusAPI) async -> Void = { _ in }, afterSignIn: @escaping @Sendable () async -> Void = {}
+        store: SettingsStore, db: ConatusDatabase, deviceName: String, apiFor: @escaping @Sendable (URL) -> ConatusAPI, gate: SyncGate = SyncGate(),
+        beforeSignOut: @escaping @Sendable (ConatusAPI) async -> Void = { _ in }, afterSignIn: @escaping @Sendable () async -> Void = {},
+        afterSignOut: @escaping @Sendable () async -> Void = {}
     ) {
         self.store = store
         self.db = db
@@ -23,6 +28,8 @@ public final class SessionRepository: Sendable {
         self.apiFor = apiFor
         self.beforeSignOut = beforeSignOut
         self.afterSignIn = afterSignIn
+        self.afterSignOut = afterSignOut
+        self.gate = gate
     }
 
     public func forgetServer() { store.forgetServer() }
@@ -35,6 +42,13 @@ public final class SessionRepository: Sendable {
 
     public func chooseServer(_ input: String) async -> String? {
         guard let url = normalizeServerURL(input) else { return "That isn't a web address. Try something like conatus.example.com." }
+        // A server on the local network often has no certificate, so an address without a scheme also gets a try over http.
+        var plain = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        plain?.scheme = "http"
+        return await connect(url, fallback: input.contains("://") ? nil : plain?.url)
+    }
+
+    private func connect(_ url: URL, fallback: URL?) async -> String? {
         do {
             let health = try await apiFor(url).health()
             guard health.status == "ok" else { return "The server answered, but says it isn't ready. Try again in a moment." }
@@ -48,6 +62,9 @@ public final class SessionRepository: Sendable {
             }
         } catch is DecodingError {
             return "There's no Conatus server at that address."
+        } catch let error as URLError {
+            if let fallback, let host = url.host, await allowsPlainHttp(host: host) { return await connect(fallback, fallback: nil) }
+            return apiProblem(from: error).message
         } catch {
             return apiProblem(from: error).message
         }
@@ -84,8 +101,19 @@ public final class SessionRepository: Sendable {
         }
     }
 
-    /// [notice] says why, when the server ended the sign-in. Signing out yourself also revokes the token there.
-    public func signOut(notice: String? = nil) async {
+    /// Signing out yourself also revokes the token on the server. Waits for a sync that's running, after telling it to stop.
+    public func signOut() async {
+        gate.cancelAll()
+        await gate.run { await self.finishSignOut(notice: nil) }
+    }
+
+    /// The server ended the sign-in, or the phone lost it, which a sync finds out. [notice] says why.
+    /// Only for code already inside the sync gate: waiting there would never end.
+    public func signOutDuringSync(notice: String) async {
+        await finishSignOut(notice: notice)
+    }
+
+    private func finishSignOut(notice: String?) async {
         var revoked = notice != nil
         if notice == nil, let token = store.token(), let api = try? api() {
             // Before the revoke, so the server stops waking this phone even if the revoke doesn't get through.
@@ -96,6 +124,7 @@ public final class SessionRepository: Sendable {
             revoked = true
         }
         try? await db.clearAllTables()
+        await afterSignOut()
         store.signOut(notice: notice ?? (revoked ? nil : "The server didn't confirm the sign-out, so this iPhone stays listed under API tokens on the web until you revoke it there."))
     }
 
@@ -127,6 +156,16 @@ public final class SessionRepository: Sendable {
             return problem.message
         }
     }
+}
+
+/// Why the phone signed out by itself, with how many changes went with it. [reason] is a sentence.
+public func signedOutNotice(_ reason: String, unsent: Int) -> String {
+    let lost = switch unsent {
+    case 0: ""
+    case 1: " 1 change that hadn't been sent was lost."
+    default: " \(unsent) changes that hadn't been sent were lost."
+    }
+    return "\(reason)\(lost) Sign in again."
 }
 
 struct TimeoutError: Error {}

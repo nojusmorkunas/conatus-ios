@@ -28,25 +28,30 @@ struct TaskActions {
         let title = completion.before.content
         let moved = completion.before.recurrence != nil && completion.cascaded.isEmpty && completion.before.dueDate != nil
         model.undo.show(moved ? "“\(title)” moved to its next date" : "Completed “\(title)”", actionTitle: "Undo") {
-            Task { try? await container.writes.undo(completion) }
+            Task {
+                try? await container.writes.undo(completion)
+                await container.reminders.reschedule()
+            }
         }
-        Task { await container.reminders.dismiss(taskIds: [completion.taskId]) }
     }
 
     func reopen(_ id: String) {
         Task {
             guard let task = await task(id) else { return }
             try? await container.writes.reopen(task)
+            await container.reminders.reschedule()
         }
     }
 
     func delete(_ id: String) {
         Task {
             guard let task = await task(id), let deletion = try? await container.writes.delete(task) else { return }
-            model.undo.show("Deleted “\(task.content)”", actionTitle: "Undo") {
-                Task { try? await container.writes.undo(deletion) }
+            model.undo.show("Moved to Trash", actionTitle: "Undo") {
+                Task {
+                    try? await container.writes.undo(deletion)
+                    await container.reminders.reschedule()
+                }
             }
-            await container.reminders.reschedule()
         }
     }
 
@@ -90,7 +95,10 @@ struct TaskActions {
             guard !completions.isEmpty else { return }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             model.undo.show(completions.count == 1 ? "Completed 1 task" : "Completed \(completions.count) tasks", actionTitle: "Undo") {
-                Task { for completion in completions.reversed() { try? await container.writes.undo(completion) } }
+                Task {
+                    for completion in completions.reversed() { try? await container.writes.undo(completion) }
+                    await container.reminders.reschedule()
+                }
             }
         }
     }
@@ -102,8 +110,11 @@ struct TaskActions {
                 if let deletion = try? await container.writes.delete(task) { deletions.append(deletion) }
             }
             guard !deletions.isEmpty else { return }
-            model.undo.show(deletions.count == 1 ? "Deleted 1 task" : "Deleted \(deletions.count) tasks", actionTitle: "Undo") {
-                Task { for deletion in deletions.reversed() { try? await container.writes.undo(deletion) } }
+            model.undo.show(deletions.count == 1 ? "Moved to Trash" : "Moved \(deletions.count) tasks to Trash", actionTitle: "Undo") {
+                Task {
+                    for deletion in deletions.reversed() { try? await container.writes.undo(deletion) }
+                    await container.reminders.reschedule()
+                }
             }
         }
     }

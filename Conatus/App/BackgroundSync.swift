@@ -1,6 +1,7 @@
 import BackgroundTasks
 import ConatusKit
 import Foundation
+import Synchronization
 import UIKit
 
 /// The background sync, as Android's hourly WorkManager job: iOS wakes the app now and then (it
@@ -10,7 +11,8 @@ enum BackgroundSync {
     static let identifier = "com.useconatus.app.refresh"
 
     static func register() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+        // On the main queue, as this closure is isolated to the main actor like everything in the app target.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             guard let refresh = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -29,13 +31,37 @@ enum BackgroundSync {
 
     private static func handle(_ task: BGAppRefreshTask) {
         schedule()
+        let hold = BackgroundWork.shared.begin()
+        let report = TaskReport(task)
         let work = Task {
+            defer { hold.end() }
             let container = AppContainer.shared
             let problem = await container.scheduler.now()
             await container.reminders.reschedule()
-            task.setTaskCompleted(success: problem == nil)
+            report.finish(success: problem == nil)
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            // The sync runs on its own, so stopping this task isn't enough to stop it.
+            work.cancel()
+            AppContainer.shared.sync.cancel()
+            report.finish(success: false)
+        }
+    }
+
+    /// Tells iOS a background task is over, exactly once: whichever comes first of finishing and running out of time.
+    private nonisolated final class TaskReport: @unchecked Sendable {
+        private let task: BGTask
+        private let finished = Mutex(false)
+
+        init(_ task: BGTask) { self.task = task }
+
+        func finish(success: Bool) {
+            let first = finished.withLock { done -> Bool in
+                defer { done = true }
+                return !done
+            }
+            if first { task.setTaskCompleted(success: success) }
+        }
     }
 }
 

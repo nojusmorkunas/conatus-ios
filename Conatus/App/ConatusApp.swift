@@ -1,5 +1,4 @@
 import ConatusKit
-import GRDB
 import SwiftUI
 import UIKit
 
@@ -27,12 +26,11 @@ struct ConatusApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                NotificationCenter.default.post(name: Database.resumeNotification, object: nil)
+                BackgroundWork.shared.appBecameActive()
                 model.becameActive()
             case .background:
                 BackgroundSync.schedule()
-                // A lock held in the shared container when the app is suspended gets it killed.
-                NotificationCenter.default.post(name: Database.suspendNotification, object: nil)
+                BackgroundWork.shared.appEnteredBackground()
             default:
                 break
             }
@@ -142,6 +140,12 @@ struct MainView: View {
             }
         }
         .sheet(isPresented: $model.showingSettings) { SettingsView() }
+        .alert("Turn on notifications?", isPresented: $model.askingForNotifications) {
+            Button("Not now", role: .cancel) {}
+            Button("Continue") { Task { await model.allowNotifications() } }
+        } message: {
+            Text("Reminders show as notifications, so Conatus needs permission to send them.")
+        }
         .task { await model.container.scheduler.now() }
     }
 }

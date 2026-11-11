@@ -37,7 +37,9 @@ struct TaskEditorSheet: View {
             }
         case .labels:
             LabelsEditor(labels: detail.labels, selected: Set(task.labelIds)) { ids in
-                TaskActions(model).setLabels(id, detail.labels.map(\.id).filter(ids.contains))
+                // In the account's order, then any label just made in the picker, which the details don't know yet.
+                let known = detail.labels.map(\.id).filter(ids.contains)
+                TaskActions(model).setLabels(id, known + ids.subtracting(known).sorted())
             }
         case .move:
             MoveSheet(ids: [id])

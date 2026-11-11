@@ -19,9 +19,11 @@ public func normalizeServerURL(_ input: String) -> URL? {
     return components.url
 }
 
-/// A short form of a server address for screens: its host.
+/// A short form of a server address for screens: its host, and its port if it isn't a standard one.
 public func serverHost(_ url: String) -> String {
-    URL(string: url)?.host ?? url
+    guard let parsed = URL(string: url), let host = parsed.host else { return url }
+    if let port = parsed.port, port != 80, port != 443 { return "\(host):\(port)" }
+    return host
 }
 
 // MARK: Local network

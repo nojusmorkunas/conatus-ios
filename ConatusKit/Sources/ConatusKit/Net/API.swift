@@ -215,7 +215,8 @@ public func apiProblem(from error: Error) -> ApiProblem {
         return .offline("This server needs HTTPS. Plain http only works for a server on your own network.")
     case let url as URLError:
         if url.code == .appTransportSecurityRequiresSecureConnection {
-            return .offline("This server needs HTTPS. Plain http only works for a server on your own network.")
+            // The name reaches a private address, but iOS only lets plain http through to certain kinds of name.
+            return .offline("iOS only allows plain http to an IP address or a name ending in .local. Use the server's IP address, or HTTPS.")
         }
         return .offline("Couldn't reach the server. Check the address and your connection.")
     case is DecodingError:

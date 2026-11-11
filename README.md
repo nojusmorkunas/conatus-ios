@@ -1,4 +1,7 @@
-<h1 align="center">Conatus for iOS</h1>
+<h1 align="center">
+  <img src="./docs/conatus-logo.svg#gh-light-mode-only" alt="Conatus" width="320">
+  <img src="./docs/conatus-logo-dark.svg#gh-dark-mode-only" alt="Conatus" width="320">
+</h1>
 
 <p align="center"><em>Every goal starts with a next step.</em></p>
 
