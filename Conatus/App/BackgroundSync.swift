@@ -23,19 +23,23 @@ enum BackgroundSync {
 
     /// Asks for the next wake-up, about an hour away. Called each time the app goes to the background.
     static func schedule() {
-        guard AppContainer.shared.store.connected else { return }
+        guard AppContainer.shared?.store.connected == true else { return }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 
     private static func handle(_ task: BGAppRefreshTask) {
+        // A database that won't open gets no background work; the app says why when it's opened.
+        guard let container = AppContainer.shared else {
+            task.setTaskCompleted(success: false)
+            return
+        }
         schedule()
         let hold = BackgroundWork.shared.begin()
         let report = TaskReport(task)
         let work = Task {
             defer { hold.end() }
-            let container = AppContainer.shared
             let problem = await container.scheduler.now()
             await container.reminders.reschedule()
             report.finish(success: problem == nil)
@@ -43,7 +47,7 @@ enum BackgroundSync {
         task.expirationHandler = {
             // The sync runs on its own, so stopping this task isn't enough to stop it.
             work.cancel()
-            AppContainer.shared.sync.cancel()
+            container.sync.cancel()
             report.finish(success: false)
         }
     }

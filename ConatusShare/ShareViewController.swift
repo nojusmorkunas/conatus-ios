@@ -66,8 +66,8 @@ struct ShareView: View {
 
     /// The shared text, a link after it, and the account's projects and labels for reading it.
     private func load() async {
-        let db = SharedData.openDatabase()
-        let lookups = try? await db.read { try RowLookups.fetch($0) }
+        // Without the database there's nothing to read against; adding then says it couldn't.
+        let lookups = try? await SharedData.openDatabase().read { try RowLookups.fetch($0) }
         context = QuickAddContext(projects: lookups?.projects.map(\.name) ?? [], labels: lookups?.labels.map(\.name) ?? [], today: store.today())
         var parts: [String] = []
         for item in extensionContext?.inputItems.compactMap({ $0 as? NSExtensionItem }) ?? [] {
@@ -91,7 +91,7 @@ struct ShareView: View {
         saving = true
         Task {
             do {
-                let db = SharedData.openDatabase()
+                let db = try SharedData.openDatabase()
                 if store.session == .local || store.session == .noServer {
                     _ = try await db.write { try $0.inbox() }
                 }

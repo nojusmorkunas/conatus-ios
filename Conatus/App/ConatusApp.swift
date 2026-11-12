@@ -6,7 +6,11 @@ import UIKit
 struct ConatusApp: App {
     @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = AppModel()
+    @State private var launch = Launch.attempt()
+
+    private var model: AppModel? {
+        if case let .ready(model) = launch { model } else { nil }
+    }
 
     init() {
         Self.styleNavigationBars()
@@ -17,17 +21,29 @@ struct ConatusApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
-                .onOpenURL { url in
-                    if let link = AppLink.parse(url: url) { model.link = link }
+            switch launch {
+            case let .ready(model):
+                RootView()
+                    .environment(model)
+                    .onOpenURL { url in
+                        if let link = AppLink.parse(url: url) { model.link = link }
+                    }
+            case let .failed(details):
+                DatabaseProblemView(details: details) {
+                    launch = Launch.attempt()
+                    // What launching would have done, had the database opened then.
+                    if let model {
+                        model.container.reminders.registerCategories()
+                        model.becameActive()
+                    }
                 }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
                 BackgroundWork.shared.appBecameActive()
-                model.becameActive()
+                model?.becameActive()
             case .background:
                 BackgroundSync.schedule()
                 BackgroundWork.shared.appEnteredBackground()
@@ -47,10 +63,25 @@ struct ConatusApp: App {
     }
 }
 
+/// Whether the app could open its database at launch, and so whether it runs at all.
+enum Launch {
+    case ready(AppModel)
+    /// What the database said, to show and to report.
+    case failed(String)
+
+    static func attempt() -> Launch {
+        do {
+            return .ready(AppModel(container: try AppContainer.open()))
+        } catch {
+            return .failed(String(describing: error))
+        }
+    }
+}
+
 /// App launch: notification buttons, background refresh and Home Screen quick actions.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        AppContainer.shared.reminders.registerCategories()
+        AppContainer.shared?.reminders.registerCategories()
         BackgroundSync.register()
         QuickActions.publish()
         return true
@@ -122,6 +153,33 @@ struct RootView: View {
             SignInView(serverURL: server, notice: notice)
         case .signedIn:
             MainView().modifier(UnsentAlert())
+        }
+    }
+}
+
+/// What the window shows when the database won't open, instead of an empty app: the tasks stay
+/// on the phone as they were, and nothing syncs until they open.
+struct DatabaseProblemView: View {
+    let details: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        SignInFrame {
+            Text("Conatus can't open your tasks")
+                .textStyle(.headlineMedium)
+                .foregroundStyle(Palette.onSurface)
+                .accessibilityAddTraits(.isHeader)
+            Text("They're still on this iPhone, unchanged, but this version of Conatus couldn't open them, so nothing syncs until it can. If trying again doesn't help, please report it with the details below.")
+                .textStyle(.bodyLarge)
+                .foregroundStyle(Palette.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try again", action: onRetry)
+                .buttonStyle(.conatusPrimary)
+            Text(details)
+                .textStyle(.bodySmall)
+                .foregroundStyle(Palette.onSurfaceVariant)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

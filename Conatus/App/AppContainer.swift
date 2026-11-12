@@ -1,11 +1,28 @@
 import ConatusKit
 import Foundation
+import Synchronization
 import UIKit
 
 /// Builds the app's dependencies once, as Android's AppContainer. No DI framework: this is the only
 /// place objects get wired. The widget and extensions build their own, over the same files.
 nonisolated final class AppContainer: Sendable {
-    static let shared = AppContainer()
+    private static let opened = Mutex<AppContainer?>(nil)
+
+    /// The app's dependencies, or nil while the database won't open. The app then shows why and
+    /// runs nothing (no sync, reminders or background work) rather than carrying on with an empty
+    /// database, which would lose what's added and leave the sync's place wrong for the real one.
+    static var shared: AppContainer? { try? open() }
+
+    /// Opens the database and builds the dependencies the first time it works. Until then, each
+    /// call tries again, so "Try again" can work once whatever stopped it has cleared.
+    static func open() throws -> AppContainer {
+        try opened.withLock { opened in
+            if let opened { return opened }
+            let container = try AppContainer(db: SharedData.openDatabase())
+            opened = container
+            return container
+        }
+    }
 
     let store: SettingsStore
     let db: ConatusDatabase
@@ -18,9 +35,8 @@ nonisolated final class AppContainer: Sendable {
     let notes: NoteWrites
     let reminders: ReminderNotifications
 
-    private init() {
+    private init(db: ConatusDatabase) {
         let store = SettingsStore(defaults: SharedData.defaults, secret: KeychainSecret())
-        let db = SharedData.openDatabase()
         let apiFor: @Sendable (URL) -> ConatusAPI = { url in ConatusAPI(baseURL: url, token: { store.token() }) }
         let api: @Sendable () -> ConatusAPI? = { store.serverURL.flatMap(URL.init(string:)).map(apiFor) }
         let scheduler = SyncScheduler(store: store)
