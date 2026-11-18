@@ -32,9 +32,10 @@ final class Box<T: Sendable>: Sendable {
         let today = self.today
         let notes = NoteWrites(db: db, connected: isConnected, requestSync: requestSync)
         self.notes = notes
-        writes = TaskWrites(db: db, connected: isConnected, today: { today }, requestSync: requestSync, remind: { task, at in
-            if let millis = localTimeToMillis(at, zone: TimeZone(identifier: "UTC")!) { try await notes.addReminder(taskId: task.id, at: millis) }
-        })
+        writes = TaskWrites(
+            db: db, connected: isConnected, today: { today }, requestSync: requestSync, reminderZone: { TimeZone(identifier: "UTC")! },
+            remind: { task, at in try await notes.addReminder(taskId: task.id, at: at) }
+        )
         lists = ListWrites(db: db, connected: isConnected, requestSync: requestSync)
     }
 

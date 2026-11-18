@@ -156,4 +156,29 @@ import Testing
             try nextOccurrence("every garbage", from: "2026-07-14", today: "2026-07-14")
         }
     }
+
+    @Test func thePickersPartsAndTheRulesTurnIntoEachOther() {
+        let rules = [
+            "every day", "every 3 days", "every week", "every! 2 weeks", "every month", "every 6 months", "every year",
+            "every monday", "every monday, wednesday, friday", "every weekday", "every saturday, sunday", "every other tuesday",
+            "every 15th", "every! 1st", "every last day", "every 2nd tuesday", "every last friday",
+        ]
+        for rule in rules { #expect(repeatParts(rule)?.rule() == rule, "\(rule)") }
+        #expect(repeatParts("tomorrow") == nil)
+        #expect(RepeatParts(every: 0).rule() == nil)
+        // Days only say something for every week, or one day every second week.
+        #expect(RepeatParts(unit: "week", every: 3, days: [1]).rule() == "every 3 weeks")
+        #expect(RepeatParts(unit: "week", every: 2, days: [1, 3]).rule() == "every 2 weeks")
+    }
+
+    @Test func rulesReadAsWords() {
+        let labels = [
+            "every day": "Every day", "every 3 weeks": "Every 3 weeks", "every weekday": "Every weekday",
+            "every monday": "Every Monday", "every saturday, sunday": "Every Saturday and Sunday",
+            "every monday, wednesday, friday": "Every Monday, Wednesday and Friday", "every other tuesday": "Every other Tuesday",
+            "every 15th": "Every month on the 15th", "every last day": "Every month on the last day", "every 2nd tuesday": "Every month on the 2nd Tuesday",
+            "every! 2 weeks": "Every 2 weeks after completion", "something else": "Something else",
+        ]
+        for (rule, label) in labels { #expect(repeatLabel(rule) == label, "\(rule)") }
+    }
 }

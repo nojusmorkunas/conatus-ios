@@ -34,6 +34,8 @@ struct CompactRowView: View {
     var selected = false
     var onToggle: (Bool) -> Void
 
+    @Environment(\.datePrefs) private var datePrefs
+
     var body: some View {
         HStack(spacing: 0) {
             TaskCheckbox(priority: row.priority, checked: row.done, title: row.title, onToggle: onToggle)
@@ -68,14 +70,14 @@ struct CompactRowView: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(DueText.spoken(row, today: today))
+        .accessibilityLabel(DueText.spoken(row, today: today, format: datePrefs.format))
     }
 
     /// Today's tasks show just their time; others their short date and time.
     private func compactDue(_ due: LocalDate) -> String {
         let time = row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) }
         if due == today, let time { return time }
-        return [shortDueLabel(due, today: today), time].compactMap { $0 }.joined(separator: " ")
+        return [shortDueLabel(due, today: today, format: datePrefs.format), time].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -88,6 +90,8 @@ struct WebRowView: View {
     var selected = false
     var onToggle: (Bool) -> Void
     var menu: () -> AnyView
+
+    @Environment(\.datePrefs) private var datePrefs
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -107,7 +111,7 @@ struct WebRowView: View {
             .padding(.top, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(DueText.spoken(row, today: today))
+            .accessibilityLabel(DueText.spoken(row, today: today, format: datePrefs.format))
             if selected {
                 Image(systemName: "checkmark.circle.fill").font(.icon(20)).foregroundStyle(Palette.primary).padding(.top, 12)
             } else {
@@ -141,10 +145,10 @@ struct InlineTaskDetails: View {
                     Text(linkified(row.description)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant).tint(Palette.primary)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    field("Date", row.due.map { dueLabel($0, today: today) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)
+                    field("Date", row.due.map { dueLabel($0, today: today, format: model.datePrefs.format) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)
                     field("Time", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) } ?? "No time", .time)
-                    field("Repeats", detail.task.recurrence ?? "Doesn't repeat", .repeats)
-                    field("Deadline", row.deadline.map { dueLabel($0, today: today) } ?? "No deadline", .deadline)
+                    field("Repeats", detail.task.recurrence.map(repeatLabel) ?? "Doesn't repeat", .repeats)
+                    field("Deadline", row.deadline.map { deadlineLabel($0, today: today, format: model.datePrefs.format) } ?? "No deadline", .deadline)
                     field("Labels", row.labels.isEmpty ? "No labels" : row.labels.map(\.name).joined(separator: ", "), .labels)
                     field("Project", row.project?.name ?? "", .move)
                     field("Reminders", detail.reminders.isEmpty ? "No reminders" : "\(detail.reminders.count)", .reminders)

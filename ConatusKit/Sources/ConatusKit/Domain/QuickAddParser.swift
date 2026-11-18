@@ -150,18 +150,19 @@ private func relative(_ words: [String], _ i: Int, _ today: String) -> DateMatch
 }
 
 private let isoDateWord = Rx("^(\\d{4})-(\\d{2})-(\\d{2})$")
-private let numericDateWord = Rx("^(\\d{1,2})[/.](\\d{1,2})$")
+private let numericDateWord = Rx("^(\\d{1,2})[/.](\\d{1,2})(?:[/.](\\d{4}))?$")
 private let dayNumberWord = Rx("^\\d{1,2}$")
 private let yearWord = Rx("^\\d{4}$")
 
-/// Calendar dates only; a time such as {noon} must never turn into a date.
-public func matchDate(_ source: [String], _ i: Int, today: String) -> DateMatch? {
+/// Calendar dates only; a time such as {noon} must never turn into a date. [numericMonthFirst] reads
+/// numeric dates as month/day, for accounts using the MM/dd/yyyy format.
+public func matchDate(_ source: [String], _ i: Int, today: String, numericMonthFirst: Bool = false) -> DateMatch? {
     let words = source.map { cleanWord($0).lowercased() }
     let w = words.word(i)
     if w.isEmpty { return nil }
     if w == "on" {
         if words.word(i + 1) == "on" { return nil }
-        return matchDate(words, i + 1, today: today).map { DateMatch(date: $0.date, length: $0.length + 1) }
+        return matchDate(words, i + 1, today: today, numericMonthFirst: numericMonthFirst).map { DateMatch(date: $0.date, length: $0.length + 1) }
     }
     if w == "the" {
         // "the 15th" and "on the first" mean the next such day of a month.
@@ -207,9 +208,11 @@ public func matchDate(_ source: [String], _ i: Int, today: String) -> DateMatch?
     if let match = isoDateWord.find(w) {
         return result(validDate(Int(match.groupValues[1])!, Int(match.groupValues[2])!, Int(match.groupValues[3])!), 1)
     }
-    // Numeric dates are day first.
+    // Numeric dates follow the account's day/month order, with an optional year.
     if let match = numericDateWord.find(w) {
-        return result(nextCalendarDate(today, month: Int(match.groupValues[2])!, day: Int(match.groupValues[1])!), 1)
+        let first = Int(match.groupValues[1])!, second = Int(match.groupValues[2])!
+        let year = Int(match.groupValues[3])
+        return result(numericMonthFirst ? nextCalendarDate(today, month: first, day: second, year: year) : nextCalendarDate(today, month: second, day: first, year: year), 1)
     }
     let monthFirst = monthIndex(w)
     let dayWord = monthFirst >= 0 ? words.word(i + 1) : w
@@ -314,19 +317,19 @@ private struct DayPart {
 
 private let whitespaceRun = Rx("\\s+")
 
-private func matchDeadline(_ words: [String], _ i: Int, _ today: String) -> Span? {
+private func matchDeadline(_ words: [String], _ i: Int, _ today: String, _ monthFirst: Bool) -> Span? {
     if words[i].hasPrefix("{") {
         let end = (i..<words.count).first { words[$0].hasSuffix("}") } ?? -1
         let length = (end < 0 ? words.count : end + 1) - i
         let joined = words[i..<(i + length)].joined(separator: " ")
         let innerText = joined.count >= 2 ? String(joined.dropFirst().dropLast()) : ""
         let inner = whitespaceRun.split(innerText.trimmingCharacters(in: .whitespacesAndNewlines))
-        let match = end >= 0 ? matchDate(inner, 0, today: today) : nil
+        let match = end >= 0 ? matchDate(inner, 0, today: today, numericMonthFirst: monthFirst) : nil
         return Span(value: match != nil && match!.length == inner.count ? match!.date : nil, length: length)
     }
     if words[i] != "deadline" { return nil }
     let skip = words.word(i + 1) == "on" || words.word(i + 1) == "by" ? 2 : 1
-    guard let match = matchDate(words, i + skip, today: today) else { return nil }
+    guard let match = matchDate(words, i + skip, today: today, numericMonthFirst: monthFirst) else { return nil }
     return Span(value: match.date, length: skip + match.length)
 }
 
@@ -342,7 +345,7 @@ private let numericOrdinalWord = Rx("^\\d+(st|nd|rd|th)$")
 
 // Try the whole repeat before date matching sees a weekday inside it. Keep unfinished or
 // unsupported schedules as text instead of saving a shorter, different one.
-private func matchRecurrence(_ source: [String], _ words: [String], _ i: Int, _ today: String) -> Span? {
+private func matchRecurrence(_ source: [String], _ words: [String], _ i: Int, _ today: String, _ monthFirst: Bool) -> Span? {
     let w = words[i]
     let head = everyHead.matches(w)
     let alias = aliasWord.matches(w)
@@ -363,7 +366,7 @@ private func matchRecurrence(_ source: [String], _ words: [String], _ i: Int, _ 
         }
         let next = words.word(i + length)
         let continuation = next == "and" || next == "of" || weekdayIndex(next) >= 0 ||
-            (source[i + length - 1].hasSuffix(",") && !next.isEmpty && !stopWord.containsMatch(in: next) && matchDate(words, i + length, today: today) == nil)
+            (source[i + length - 1].hasSuffix(",") && !next.isEmpty && !stopWord.containsMatch(in: next) && matchDate(words, i + length, today: today, numericMonthFirst: monthFirst) == nil)
         if !continuation { return Span(value: rule, length: length) }
         break
     }
@@ -389,14 +392,14 @@ private func dayPart(_ words: [String], _ i: Int, afterDate: Bool) -> DayPart? {
     return nil
 }
 
-private func matchReminder(_ words: [String], _ i: Int, _ today: String) -> Span? {
+private func matchReminder(_ words: [String], _ i: Int, _ today: String, _ monthFirst: Bool) -> Span? {
     if words.word(i) != "remind" || words.word(i + 1) != "me" { return nil }
     var cursor = i + 2
     var date: String?
     var time: String?
     var defaultTime = false
     for _ in 0..<3 {
-        if date == nil, let dateMatch = matchDate(words, cursor, today: today) {
+        if date == nil, let dateMatch = matchDate(words, cursor, today: today, numericMonthFirst: monthFirst) {
             date = dateMatch.date
             cursor += dateMatch.length
             continue
@@ -425,8 +428,8 @@ private func matchReminder(_ words: [String], _ i: Int, _ today: String) -> Span
     return Span(value: (date ?? today) + "T" + (time ?? "09:00"), length: cursor - i)
 }
 
-public func parseQuickAdd(_ input: String, today: String, projectNames: [String]? = nil, labelNames: [String]? = nil) -> QuickAddParse {
-    parseQuickAddPreview(input, today: today, projectNames: projectNames, labelNames: labelNames).parsed
+public func parseQuickAdd(_ input: String, today: String, projectNames: [String]? = nil, labelNames: [String]? = nil, dateFormat: String? = nil) -> QuickAddParse {
+    parseQuickAddPreview(input, today: today, projectNames: projectNames, labelNames: labelNames, dateFormat: dateFormat).parsed
 }
 
 private let nonSpace = Rx("\\S+")
@@ -434,10 +437,12 @@ private let priorityWord = Rx("^p([1-4])$")
 
 /// One pass gives both the fields to save and the exact ranges to highlight. Without
 /// [projectNames] or [labelNames], any #word or @word counts, as on the server's API.
-public func parseQuickAddPreview(_ input: String, today: String, projectNames: [String]? = nil, labelNames: [String]? = nil) -> QuickAddResult {
+/// The account's [dateFormat] decides whether numeric dates are month-first (MM/dd/yyyy) or day-first.
+public func parseQuickAddPreview(_ input: String, today: String, projectNames: [String]? = nil, labelNames: [String]? = nil, dateFormat: String? = nil) -> QuickAddResult {
     let matches = nonSpace.findAll(input)
     let source = matches.map(\.value)
     let words = source.map { cleanWord($0).lowercased() }
+    let monthFirst = dateFormat == "MM/dd/yyyy"
     var consumed = Set<Int>()
     var tokens: [QuickAddToken] = []
     var parsed = QuickAddParse(content: "")
@@ -465,7 +470,7 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
     var i = leadingReminder ? 3 : 0
     while i < words.count {
         let w = words[i]
-        if let deadline = matchDeadline(words, i, today) {
+        if let deadline = matchDeadline(words, i, today, monthFirst) {
             if parsed.deadlineDate == nil, let value = deadline.value {
                 parsed.deadlineDate = value
                 consume(i, deadline.length, .deadline, value)
@@ -473,7 +478,7 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
             i += deadline.length
             continue
         }
-        if let reminder = matchReminder(words, i, today) {
+        if let reminder = matchReminder(words, i, today, monthFirst) {
             if parsed.reminderAt == nil, let value = reminder.value {
                 parsed.reminderAt = value
                 consume(i, reminder.length, .reminder, value)
@@ -522,7 +527,7 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
             i += 1
             continue
         }
-        if let repeating = matchRecurrence(source, words, i, today) {
+        if let repeating = matchRecurrence(source, words, i, today, monthFirst) {
             if parsed.dueDate == nil, let rule = repeating.value {
                 parsed.recurrence = rule
                 parsed.dueDate = (try? firstOccurrence(rule, today: today)) ?? today
@@ -560,7 +565,7 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
             case "by": 1
             default: 0
             }
-            if let match = matchDate(words, i + skip, today: today) {
+            if let match = matchDate(words, i + skip, today: today, numericMonthFirst: monthFirst) {
                 parsed.dueDate = match.date
                 consume(i, skip + match.length, .date, match.date)
                 dateEnd = i + skip + match.length

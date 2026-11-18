@@ -46,12 +46,10 @@ nonisolated final class AppContainer: Sendable {
         // The notifications need the writes to complete tasks, and the writes need them to clear what a change made stale.
         let dismiss = MutexBox<(@Sendable ([String]) async -> Void)?>(nil)
         let writes = TaskWrites(
-            db: db, connected: connected, today: { store.today() }, requestSync: requestSync,
+            db: db, connected: connected, today: { store.today() }, requestSync: requestSync, dateFormat: { store.datePrefs.format },
             dismissReminders: { ids in await dismiss.value?(ids) },
             // Reminders go by the phone's clock, whatever the account's time zone.
-            remind: { task, at in
-                if let millis = localTimeToMillis(at, zone: .current) { try await notes.addReminder(taskId: task.id, at: millis) }
-            }
+            remind: { task, at in try await notes.addReminder(taskId: task.id, at: at) }
         )
         let outbox = Outbox(db: db)
         let reminders = ReminderNotifications(db: db, store: store, notes: notes, writes: writes)

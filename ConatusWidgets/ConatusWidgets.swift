@@ -17,6 +17,8 @@ struct ConatusWidgets: WidgetBundle {
 struct TodayEntry: TimelineEntry {
     let date: Date
     let today: LocalDate
+    /// The account's date format, or the phone's own.
+    var format = DatePrefs.standard.format
     let rows: [TaskRow]
     let open: Int
     /// No choice made in the app yet (first launch): the widget says to open it.
@@ -50,7 +52,7 @@ struct TodayProvider: TimelineProvider {
         }
         let state = try? await db.read { try TodayState.fetch($0, today: today) }
         let rows = (state?.overdue ?? []) + (state?.dueToday ?? [])
-        return TodayEntry(date: Date(), today: today, rows: rows, open: rows.count, ready: true)
+        return TodayEntry(date: Date(), today: today, format: store.datePrefs.format, rows: rows, open: rows.count, ready: true)
     }
 }
 
@@ -105,7 +107,7 @@ struct TodayWidgetView: View {
             } else {
                 VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
                     ForEach(entry.rows.prefix(limit)) { row in
-                        WidgetRow(row: row, today: entry.today, compact: family == .systemSmall)
+                        WidgetRow(row: row, today: entry.today, format: entry.format, compact: family == .systemSmall)
                     }
                 }
                 Spacer(minLength: 0)
@@ -122,6 +124,7 @@ struct TodayWidgetView: View {
 struct WidgetRow: View {
     let row: TaskRow
     let today: LocalDate
+    let format: String
     let compact: Bool
 
     var body: some View {
@@ -157,7 +160,7 @@ struct WidgetRow: View {
     private func label(_ due: LocalDate) -> String {
         let time = row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) }
         if due == today { return time ?? "" }
-        return shortDueLabel(due, today: today)
+        return shortDueLabel(due, today: today, format: format)
     }
 }
 

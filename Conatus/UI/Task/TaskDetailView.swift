@@ -22,14 +22,14 @@ struct TaskDetailView: View {
     @State private var title = ""
     @State private var description = ""
     @State private var editor: TaskEditor?
-    @State private var newSubtask = ""
+    @State private var addingSubtask = false
     @State private var confirmingDelete = false
     /// Tasks left by opening a sub-task, most recent last, to go back to.
     @State private var trail: [Visit] = []
     @State private var keyboardUp = false
     @FocusState private var focus: Field?
 
-    private enum Field { case title, description, subtask }
+    private enum Field { case title, description }
     private struct Visit { let id: String; let title: String }
 
     init(taskId: String, inSheet: Bool = true) {
@@ -75,6 +75,12 @@ struct TaskDetailView: View {
         .task(id: id) { await model.container.sync.refreshNotes(taskId: id) }
         .sheet(item: $editor) { editor in
             if let detail { TaskEditorSheet(editor: editor, detail: detail) }
+        }
+        // Sub-tasks get the same fields as quick add, one after another. They stay in their parent's project.
+        .sheet(isPresented: $addingSubtask) {
+            if let task = detail?.task {
+                QuickAddSheet(target: QuickAddTarget(projectId: task.projectId, sectionId: task.sectionId, parentId: task.id))
+            }
         }
         .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -151,7 +157,7 @@ struct TaskDetailView: View {
             subtasks(detail)
                 .padding(.horizontal, 16)
 
-            CommentList(comments: detail.comments, me: model.userId, zone: model.zone, today: today, canComment: true) { text in
+            CommentList(comments: detail.comments, me: model.userId, zone: model.zone, canComment: true) { text in
                 Task { try? await model.container.notes.addComment(taskId: id, projectId: nil, content: text, userId: model.userId) }
             }
             .padding(.horizontal, 16)
@@ -185,10 +191,11 @@ struct TaskDetailView: View {
         let task = detail.task
         let today = model.today
         let use24 = DueText.use24Hour
-        DetailChip(symbol: "calendar", text: row.due.map { dueLabel($0, today: today) } ?? "Date", color: row.due.map { DueText.color($0, today: today) }) { editor = .date }
+        let format = model.datePrefs.format
+        DetailChip(symbol: "calendar", text: row.due.map { dueLabel($0, today: today, format: format) } ?? "Date", color: row.due.map { DueText.color($0, today: today) }) { editor = .date }
         DetailChip(symbol: "clock", text: row.time.map { timeLabel($0, use24Hour: use24) } ?? "Time") { editor = .time }
-        DetailChip(symbol: "repeat", text: task.recurrence.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Repeats") { editor = .repeats }
-        DetailChip(symbol: "flag", text: row.deadline.map { dueLabel($0, today: today) } ?? "Deadline") { editor = .deadline }
+        DetailChip(symbol: "repeat", text: task.recurrence.map(repeatLabel) ?? "Repeats") { editor = .repeats }
+        DetailChip(symbol: "flag", text: row.deadline.map { deadlineLabel($0, today: today, format: format) } ?? "Deadline") { editor = .deadline }
         Menu {
             ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
                 Button(durationLabel(minutes)) { edit(TaskEdit(durationMinutes: .init(minutes))) }
@@ -198,12 +205,8 @@ struct TaskDetailView: View {
             DetailChip(symbol: "timer", text: row.minutes.map(durationLabel) ?? "Duration")
         }
         Menu {
-            ForEach(1...4, id: \.self) { priority in
-                Button {
-                    edit(TaskEdit(priority: priority))
-                } label: {
-                    if priority == row.priority { Label("Priority \(priority)", systemImage: "checkmark") } else { Text("Priority \(priority)") }
-                }
+            Picker("Priority", selection: Binding(get: { row.priority }, set: { edit(TaskEdit(priority: $0)) })) {
+                ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
             }
         } label: {
             DetailChip(symbol: "flag.fill", text: "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
@@ -221,11 +224,7 @@ struct TaskDetailView: View {
     }
 
     private func remindersText(_ reminders: [ReminderEntity]) -> String {
-        guard let first = reminders.min(by: { $0.remindAt < $1.remindAt }) else { return "Reminders" }
-        // Reminders go by the phone's clock, whatever the account's time zone.
-        let zone = TimeZone.current
-        let label = momentLabel(first.remindAt, zone: zone, today: LocalDate.today(in: zone, now: Date()))
-        return reminders.count == 1 ? label : "\(label) and \(reminders.count - 1) more"
+        remindersSummary(reminders, format: model.datePrefs.format) ?? "Reminders"
     }
 
     // MARK: Sub-tasks
@@ -252,23 +251,17 @@ struct TaskDetailView: View {
                     id = sub.id
                 }
             }
-            HStack(spacing: 10) {
-                Image(systemName: "plus").foregroundStyle(Palette.onSurfaceVariant).frame(width: 20)
-                TextField("Add sub-task", text: $newSubtask)
-                    .textStyle(.bodyLarge)
-                    .focused($focus, equals: .subtask)
-                    .submitLabel(.done)
-                    .onSubmit(addSubtask)
+            Button { addingSubtask = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "plus").foregroundStyle(Palette.onSurfaceVariant).frame(width: 20)
+                    Text("Add sub-task").textStyle(.bodyLarge).foregroundStyle(Palette.onSurfaceVariant)
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .frame(minHeight: 44)
-            LimitNotice(subtaskProblem(detail))
+            .buttonStyle(.plain)
         }
-    }
-
-    /// The title it would get: what quick add reads out of the text doesn't count.
-    private func subtaskProblem(_ detail: TaskDetail) -> String? {
-        let title = parseQuickAddPreview(newSubtask, today: model.today.iso, projectNames: detail.projects.map(\.name), labelNames: detail.labels.map(\.name)).parsed.content
-        return tooLong(title, limit: MaxLength.title)
     }
 
     // MARK: Actions
@@ -301,15 +294,6 @@ struct TaskDetailView: View {
         if trimmed != task.description { edit(TaskEdit(description: trimmed)) }
     }
 
-    private func addSubtask() {
-        guard let detail, subtaskProblem(detail) == nil else { return }
-        let task = detail.task
-        let text = newSubtask
-        newSubtask = ""
-        TaskActions(model).quickAdd(text, projectId: task.projectId, sectionId: task.sectionId, parentId: task.id, announce: false)
-        focus = .subtask
-    }
-
     private func complete() {
         Task {
             guard let task = try? await model.db.read({ [id] in try $0.tasks.get(id) }), !task.isCompleted,
@@ -325,14 +309,22 @@ struct TaskDetailView: View {
     }
 }
 
-/// "Today 9:00 AM", "Tomorrow 14:30" or "24 Oct 9:00 AM" for an instant, in [zone].
-func momentLabel(_ millis: Int64, zone: TimeZone, today: LocalDate) -> String {
+/// "30.11.2026 14:30" or "30.11.2026 2:30 PM" for an instant, in [zone], as the web shows reminders and comments.
+func momentLabel(_ millis: Int64, zone: TimeZone, format: String) -> String {
     let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = zone
     let parts = calendar.dateComponents([.hour, .minute], from: date)
     let time = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-    return dueLabel(LocalDate.today(in: zone, now: date), today: today) + " " + timeLabel(time, use24Hour: DueText.use24Hour)
+    return formatDate(LocalDate.today(in: zone, now: date), format: format) + " " + timeLabel(time, use24Hour: DueText.use24Hour)
+}
+
+/// What a reminders chip says: the next one, and how many more, by the phone's clock. Nil when there are none.
+func remindersSummary(_ reminders: [ReminderEntity], format: String) -> String? {
+    guard let first = reminders.min(by: { $0.remindAt < $1.remindAt }) else { return nil }
+    // Reminders go by the phone's clock, whatever the account's time zone.
+    let label = momentLabel(first.remindAt, zone: .current, format: format)
+    return reminders.count == 1 ? label : "\(label) and \(reminders.count - 1) more"
 }
 
 // MARK: Sync notices
@@ -367,6 +359,7 @@ struct ConflictNotice: View {
     let labels: [LabelEntity]
     let today: LocalDate
     @Environment(AppModel.self) private var model
+    @Environment(\.datePrefs) private var datePrefs
 
     private static let fieldNames = [
         "content": "Name", "description": "Description", "priority": "Priority", "dueDate": "Date", "dueTime": "Time",
@@ -404,7 +397,7 @@ struct ConflictNotice: View {
 
     /// A field of [task] in words, the way task details show it.
     private func fieldText(_ task: TaskEntity, _ field: String) -> String {
-        func date(_ value: String?, _ none: String) -> String { value.map { LocalDate(iso: $0).map { dueLabel($0, today: today) } ?? $0 } ?? none }
+        func date(_ value: String?, _ none: String) -> String { value.map { LocalDate(iso: $0).map { dueLabel($0, today: today, format: datePrefs.format) } ?? $0 } ?? none }
         switch field {
         case "content": return task.content
         case "description": return task.description.isEmpty ? "No description" : task.description
@@ -413,7 +406,7 @@ struct ConflictNotice: View {
         case "dueTime": return task.dueTime.map { timeLabel($0, use24Hour: DueText.use24Hour) } ?? "No time"
         case "deadlineDate": return date(task.deadlineDate, "No deadline")
         case "durationMinutes": return task.durationMinutes.map(durationLabel) ?? "No duration"
-        case "recurrence": return task.recurrence.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Doesn't repeat"
+        case "recurrence": return task.recurrence.map(repeatLabel) ?? "Doesn't repeat"
         case "labelIds":
             let names = task.labelIds.compactMap { id in labels.first { $0.id == id }?.name }
             return names.isEmpty ? "No labels" : names.joined(separator: ", ")

@@ -2,24 +2,16 @@ import ConatusKit
 import SwiftUI
 import UIKit
 
-/// What quick add knows about the account: the project and label names it may recognise, and today.
-struct QuickAddContext: Equatable {
-    var projects: [String] = []
-    var labels: [String] = []
-    var today: LocalDate
-
-    /// The same reading the task gets when it's added, so what's highlighted is what's saved.
-    func preview(_ text: String) -> QuickAddResult {
-        parseQuickAddPreview(text, today: today.iso, projectNames: projects, labelNames: labels)
-    }
-}
-
 /// The text field every quick add uses: recognised phrases get a soft background as they're typed,
 /// and a priority also takes its colour. A UITextView, because a SwiftUI field can't style its text.
 struct QuickAddField: UIViewRepresentable {
     @Binding var text: String
     let context: QuickAddContext
     var placeholder = "Task name"
+    /// Where the cursor is, in UTF-16 units. A text set from outside puts the cursor here.
+    var cursor: Binding<Int>?
+    /// Changing it asks for the keyboard again, after an editor's sheet took it away.
+    var focusRequest = 0
     var onSubmit: () -> Void
     /// The height the whole text would take, which can be more than it's given.
     var onFittedHeight: ((CGFloat) -> Void)?
@@ -42,11 +34,22 @@ struct QuickAddField: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.applying = true
+        defer { coordinator.applying = false }
         if view.text != text {
             view.text = text
+            if let cursor {
+                let length = (text as NSString).length
+                view.selectedRange = NSRange(location: min(max(0, cursor.wrappedValue), length), length: 0)
+            }
         }
         style(view)
+        if coordinator.focusRequest != focusRequest {
+            coordinator.focusRequest = focusRequest
+            DispatchQueue.main.async { view.becomeFirstResponder() }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
@@ -87,13 +90,25 @@ struct QuickAddField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: QuickAddField
+        /// The field is being brought up to date, so what changes now isn't the user's doing.
+        var applying = false
+        var focusRequest: Int
 
-        init(_ parent: QuickAddField) { self.parent = parent }
+        init(_ parent: QuickAddField) {
+            self.parent = parent
+            focusRequest = parent.focusRequest
+        }
 
         func textViewDidChange(_ view: UITextView) {
             parent.text = view.text
+            parent.cursor?.wrappedValue = view.selectedRange.location
             parent.style(view)
             view.invalidateIntrinsicContentSize()
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard !applying, let cursor = parent.cursor, cursor.wrappedValue != view.selectedRange.location else { return }
+            cursor.wrappedValue = view.selectedRange.location
         }
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -165,6 +180,7 @@ private final class PlaceholderTextView: UITextView {
 }
 
 /// Chips that follow the text as it's typed: the project, date, repeat and so on the task will get.
+/// The share extension's; the app's quick add sets each one with a tap.
 struct QuickAddChips: View {
     let text: String
     let context: QuickAddContext
@@ -172,12 +188,12 @@ struct QuickAddChips: View {
 
     var body: some View {
         let parsed = context.preview(text).parsed
-        let date = { (value: String?) in value.flatMap(LocalDate.init(iso:)).map { dueLabel($0, today: context.today) } }
+        let date = { (value: String?) in value.flatMap(LocalDate.init(iso:)).map { dueLabel($0, today: context.today, format: context.dateFormat) } }
         let when = [date(parsed.dueDate), parsed.dueTime.map { timeLabel($0, use24Hour: DueText.use24Hour) }].compactMap { $0 }.joined(separator: " ")
         FlowLayout(spacing: 8, lineSpacing: 6) {
             DetailChip(symbol: "folder", text: parsed.projectName ?? into)
             DetailChip(symbol: "calendar", text: when.isEmpty ? "No date" : when)
-            if let rule = parsed.recurrence { DetailChip(symbol: "repeat", text: rule.prefix(1).uppercased() + rule.dropFirst()) }
+            if let rule = parsed.recurrence { DetailChip(symbol: "repeat", text: repeatLabel(rule)) }
             if let deadline = date(parsed.deadlineDate) { DetailChip(symbol: "flag", text: deadline) }
             if let minutes = parsed.durationMinutes { DetailChip(symbol: "timer", text: durationLabel(minutes)) }
             if parsed.priority < 4 { DetailChip(symbol: "flag.fill", text: "P\(parsed.priority)", color: Palette.priority(parsed.priority)) }
@@ -191,7 +207,7 @@ struct QuickAddChips: View {
     private func reminderText(_ value: String) -> String {
         let parts = value.split(separator: "T").map(String.init)
         guard parts.count == 2, let date = LocalDate(iso: parts[0]) else { return value }
-        return dueLabel(date, today: context.today) + " " + timeLabel(parts[1], use24Hour: DueText.use24Hour)
+        return formatDate(date, format: context.dateFormat) + " " + timeLabel(parts[1], use24Hour: DueText.use24Hour)
     }
 }
 

@@ -24,13 +24,14 @@ public struct ContextDTO: Decodable, Sendable {
     public var user: UserDTO
 }
 
-/// [weekStart] is 0 for Sunday to 6 for Saturday.
+/// [weekStart] is 0 for Sunday to 6 for Saturday. [dateFormat] is yyyy-MM-dd, MM/dd/yyyy, dd/MM/yyyy or dd.MM.yyyy.
 public struct UserDTO: Decodable, Sendable {
     public var id: String
     public var username: String
     public var name: String?
     public var timezone: String
     public var weekStart: Int?
+    public var dateFormat: String?
     /// Whether the server emails reminders as well.
     public var emailReminders: Bool?
     /// False when the server can't email reminders: no SMTP, or no address. Older servers don't say.
@@ -38,7 +39,7 @@ public struct UserDTO: Decodable, Sendable {
     /// True when the server posts to a phone's push address when a reminder comes due. Older servers don't say.
     public var pushReminders: Bool
 
-    enum CodingKeys: String, CodingKey { case id, username, name, timezone, weekStart, emailReminders, emailRemindersAvailable, pushReminders }
+    enum CodingKeys: String, CodingKey { case id, username, name, timezone, weekStart, dateFormat, emailReminders, emailRemindersAvailable, pushReminders }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -47,6 +48,7 @@ public struct UserDTO: Decodable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name)
         timezone = try c.decode(String.self, forKey: .timezone)
         weekStart = try c.decodeIfPresent(Int.self, forKey: .weekStart)
+        dateFormat = try c.decodeIfPresent(String.self, forKey: .dateFormat)
         emailReminders = try c.decodeIfPresent(Bool.self, forKey: .emailReminders)
         emailRemindersAvailable = try c.value(.emailRemindersAvailable, default: true)
         pushReminders = try c.value(.pushReminders, default: false)

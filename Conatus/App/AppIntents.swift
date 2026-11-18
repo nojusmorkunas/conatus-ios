@@ -25,13 +25,14 @@ struct AddTaskIntent: AppIntent {
         guard !spoken.isEmpty else { throw $text.needsValueError("What's the task?") }
         let today = container.store.today().iso
         let lookups = try await container.db.read { try RowLookups.fetch($0) }
-        let title = parseQuickAddPreview(spoken, today: today, projectNames: lookups.projects.map(\.name), labelNames: lookups.labels.map(\.name)).parsed.content
+        let format = container.store.datePrefs.format
+        let title = parseQuickAddPreview(spoken, today: today, projectNames: lookups.projects.map(\.name), labelNames: lookups.labels.map(\.name), dateFormat: format).parsed.content
         if let problem = tooLong(title, limit: MaxLength.title) { return .result(dialog: "That's too long to add. \(problem)") }
         let task = try await container.writes.quickAdd(spoken)
         await container.reminders.reschedule()
         let place: String
         if let date = task.dueDate.flatMap(LocalDate.init(iso:)) {
-            place = "for \(dueLabel(date, today: container.store.today()))"
+            place = "for \(dueLabel(date, today: container.store.today(), format: format))"
         } else {
             let project = try? await container.db.read { try $0.projects.get(task.projectId) }
             place = "to \(project?.name ?? "the Inbox")"

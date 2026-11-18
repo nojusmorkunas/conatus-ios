@@ -100,6 +100,15 @@ public struct TaskEdit: Equatable, Sendable {
 
     public func applied(to task: TaskEntity) -> TaskEntity { task.withFields(toJSON()) }
 
+    /// This edit with [next] made after it.
+    public func then(_ next: TaskEdit) -> TaskEdit {
+        TaskEdit(
+            content: next.content ?? content, description: next.description ?? description, priority: next.priority ?? priority,
+            dueDate: next.dueDate ?? dueDate, dueTime: next.dueTime ?? dueTime, deadlineDate: next.deadlineDate ?? deadlineDate,
+            durationMinutes: next.durationMinutes ?? durationMinutes, recurrence: next.recurrence ?? recurrence
+        )
+    }
+
     /// Clearing the date also clears its time and repeat, which the server requires.
     public static let noDate = TaskEdit(dueDate: Field(nil), dueTime: Field(nil), recurrence: Field(nil))
 }
@@ -161,6 +170,51 @@ public func uploadOrder(_ tasks: [TaskEntity]) -> (creates: [TaskEntity], comple
     return (creates, creates.filter(\.isCompleted).reversed())
 }
 
+/// What quick add was told by tapping instead of typing. A typed phrase and a tapped choice for the same thing don't last together: the later one replaces the other.
+public struct QuickAddPicks: Equatable, Sendable {
+    public var edit: TaskEdit
+    /// Where the task goes, when a place was picked.
+    public var projectId: String?
+    public var sectionId: String?
+    /// Labels picked, besides any the text names.
+    public var labelIds: [String]
+    /// Reminders in epoch milliseconds, besides any the text asks for.
+    public var reminders: [Int64]
+
+    public init(edit: TaskEdit = TaskEdit(), projectId: String? = nil, sectionId: String? = nil, labelIds: [String] = [], reminders: [Int64] = []) {
+        self.edit = edit
+        self.projectId = projectId
+        self.sectionId = sectionId
+        self.labelIds = labelIds
+        self.reminders = reminders
+    }
+}
+
+/// The task quick add makes of [parsed] with [picks] over it. A time or a repeat whose date went
+/// with the text it came from gets the date the text would have given it.
+public func quickAddTask(
+    _ parsed: QuickAddParse, picks: QuickAddPicks, labels: [LabelEntity], today: String,
+    id: String = "", projectId: String = "", sectionId: String? = nil, parentId: String? = nil, order: String = ""
+) -> TaskEntity {
+    let typedLabels = parsed.labelNames.compactMap { name in labels.first { $0.name.lowercased() == name.lowercased() }?.id }
+    var labelIds: [String] = []
+    for id in picks.labelIds + typedLabels where !labelIds.contains(id) { labelIds.append(id) }
+    var task = picks.edit.applied(to: TaskEntity(
+        id: id, projectId: projectId, sectionId: sectionId, parentId: parentId,
+        content: parsed.content, priority: parsed.priority, dueDate: parsed.dueDate, dueTime: parsed.dueTime,
+        deadlineDate: parsed.deadlineDate, recurrence: parsed.recurrence, durationMinutes: parsed.durationMinutes,
+        order: order, labelIds: labelIds
+    ))
+    if task.dueDate == nil {
+        if let rule = task.recurrence {
+            task.dueDate = (try? firstOccurrence(rule, today: today)) ?? today
+        } else if task.dueTime != nil {
+            task.dueDate = today
+        }
+    }
+    return task
+}
+
 /// Every task write: the database changes at once, so the app works the same with or without a
 /// server. While a server is [connected], the change also goes into the queue, with the values it
 /// replaced, and [requestSync] sends it as soon as there's a network.
@@ -171,19 +225,27 @@ public final class TaskWrites: Sendable {
     private let requestSync: @Sendable () -> Void
     /// Clears the reminder notifications of these tasks, once the phone completes, reschedules or deletes them.
     private let dismissReminders: @Sendable ([String]) async -> Void
-    /// Quick add's "remind me …": the new task and the wall-clock time it read.
-    private let remind: @Sendable (TaskEntity, String) async throws -> Void
+    /// The account's date format, which decides how quick add reads numeric dates.
+    private let dateFormat: @Sendable () -> String?
+    /// The zone quick add's "remind me …" is read in: the phone's clock, whatever the account's time zone.
+    private let reminderZone: @Sendable () -> TimeZone
+    /// Quick add's reminders: the new task and when, in epoch milliseconds.
+    private let remind: @Sendable (TaskEntity, Int64) async throws -> Void
 
     public init(
         db: ConatusDatabase, connected: @escaping @Sendable () -> Bool, today: @escaping @Sendable () -> LocalDate,
-        requestSync: @escaping @Sendable () -> Void, dismissReminders: @escaping @Sendable ([String]) async -> Void = { _ in },
-        remind: @escaping @Sendable (TaskEntity, String) async throws -> Void = { _, _ in }
+        requestSync: @escaping @Sendable () -> Void, dateFormat: @escaping @Sendable () -> String? = { nil },
+        dismissReminders: @escaping @Sendable ([String]) async -> Void = { _ in },
+        reminderZone: @escaping @Sendable () -> TimeZone = { .current },
+        remind: @escaping @Sendable (TaskEntity, Int64) async throws -> Void = { _, _ in }
     ) {
         self.db = db
         self.connected = connected
         self.today = today
         self.requestSync = requestSync
+        self.dateFormat = dateFormat
         self.dismissReminders = dismissReminders
+        self.reminderZone = reminderZone
         self.remind = remind
     }
 
@@ -394,26 +456,29 @@ public final class TaskWrites: Sendable {
 
     /// Reads [text] as the server would and adds the task at the end of where it goes: the project
     /// it names, else [projectId] and [sectionId] (or under [parentId], for a sub-task), else the Inbox.
+    /// [picks] are the choices made by tapping, which win over the text.
     @discardableResult
-    public func quickAdd(_ text: String, projectId: String? = nil, sectionId: String? = nil, parentId: String? = nil) async throws -> TaskEntity {
+    public func quickAdd(
+        _ text: String, projectId: String? = nil, sectionId: String? = nil, parentId: String? = nil, picks: QuickAddPicks = QuickAddPicks()
+    ) async throws -> TaskEntity {
         let todayISO = today().iso
         let queue = connected()
+        let format = dateFormat()
         let (task, reminderAt) = try await db.write { db -> (TaskEntity, String?) in
             let projects = try db.projects.all()
             let labels = try db.labels.all()
-            let parsed = parseQuickAdd(text, today: todayISO, projectNames: projects.map(\.name), labelNames: labels.map(\.name))
+            let parsed = parseQuickAdd(text, today: todayISO, projectNames: projects.map(\.name), labelNames: labels.map(\.name), dateFormat: format)
             let named = parsed.projectName.flatMap { name in projects.first { $0.name.lowercased() == name.lowercased() } }
-            let project = try named ?? projects.first { $0.id == projectId } ?? db.inbox()
-            // Naming another project takes the task out of the section or parent it was added from.
-            let here = project.id == projectId
-            let section = here ? sectionId : nil
+            let picked = picks.projectId.flatMap { id in projects.first { $0.id == id } }
+            let project = try picked ?? named ?? projects.first { $0.id == projectId } ?? db.inbox()
+            // Naming or picking another place takes the task out of the section or parent it was added from.
+            let here = project.id == projectId && (picked == nil || picks.sectionId == sectionId)
+            let section = picked != nil ? picks.sectionId : here ? sectionId : nil
             let parent = here ? parentId : nil
-            let task = TaskEntity(
+            let task = quickAddTask(
+                parsed, picks: picks, labels: labels, today: todayISO,
                 id: newLocalId(), projectId: project.id, sectionId: section, parentId: parent,
-                content: parsed.content, priority: parsed.priority, dueDate: parsed.dueDate, dueTime: parsed.dueTime,
-                deadlineDate: parsed.deadlineDate, recurrence: parsed.recurrence, durationMinutes: parsed.durationMinutes,
-                order: try db.orderAtEnd(projectId: project.id, sectionId: section, parentId: parent),
-                labelIds: parsed.labelNames.compactMap { name in labels.first { $0.name.lowercased() == name.lowercased() }?.id }
+                order: try db.orderAtEnd(projectId: project.id, sectionId: section, parentId: parent)
             )
             try db.tasks.upsert([task])
             // In the same transaction, so nothing ever sees the new task without its queued create.
@@ -421,7 +486,11 @@ public final class TaskWrites: Sendable {
             return (task, parsed.reminderAt)
         }
         if queue { requestSync() }
-        if let reminderAt { try await remind(task, reminderAt) }
+        var reminders: [Int64] = []
+        for at in [reminderAt.flatMap { localTimeToMillis($0, zone: reminderZone()) }].compactMap({ $0 }) + picks.reminders where !reminders.contains(at) {
+            reminders.append(at)
+        }
+        for at in reminders { try await remind(task, at) }
         return task
     }
 

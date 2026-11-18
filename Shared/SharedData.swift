@@ -28,13 +28,11 @@ nonisolated enum SharedData {
     /// Task writes for an extension: the database and the queue, with the sync left to the app.
     static func writes(db: ConatusDatabase, store: SettingsStore) -> TaskWrites {
         TaskWrites(
-            db: db, connected: { store.connected }, today: { store.today() }, requestSync: {},
+            db: db, connected: { store.connected }, today: { store.today() }, requestSync: {}, dateFormat: { store.datePrefs.format },
             dismissReminders: { ids in await clearNotifications(taskIds: ids, db: db) },
             // Reminders go by the phone's clock, whatever the account's time zone.
             remind: { task, at in
-                if let millis = localTimeToMillis(at, zone: .current) {
-                    try await NoteWrites(db: db, connected: { store.connected }, requestSync: {}).addReminder(taskId: task.id, at: millis)
-                }
+                try await NoteWrites(db: db, connected: { store.connected }, requestSync: {}).addReminder(taskId: task.id, at: at)
             }
         )
     }

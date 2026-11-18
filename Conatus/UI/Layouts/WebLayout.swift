@@ -191,10 +191,10 @@ struct WebLayout: View {
 
     /// Quick add puts a task in the project on screen, else the Inbox (or what its text names).
     private var addTarget: QuickAddTarget {
-        if case let .project(id) = place, let project = lookups?.project(id) {
-            return QuickAddTarget(projectId: id, into: project.name)
+        if case let .project(id) = place, lookups?.project(id) != nil {
+            return QuickAddTarget(projectId: id)
         }
-        return QuickAddTarget(into: "Inbox")
+        return QuickAddTarget()
     }
 
     private func place(for page: Page) -> Place {
@@ -222,7 +222,7 @@ struct WebLayout: View {
         case .today: go(to: .today)
         case .upcoming: go(to: .upcoming)
         case .search: go(to: .search)
-        case .quickAdd: router.open(.quickAdd(QuickAddTarget(into: "Inbox")))
+        case .quickAdd: router.open(.quickAdd(QuickAddTarget()))
         }
     }
 }

@@ -101,7 +101,7 @@ struct ComfortableLayout: View {
 
     @ViewBuilder private var addButton: some View {
         if !model.selection.active {
-            AddButton { router.open(.quickAdd(QuickAddTarget(into: "Inbox"))) }
+            AddButton { router.open(.quickAdd(QuickAddTarget())) }
                 .padding(.trailing, 20)
                 .padding(.bottom, 12)
         }
@@ -132,7 +132,7 @@ struct ComfortableLayout: View {
         case .today: tab = .today
         case .upcoming: tab = .upcoming
         case .search: tab = .search
-        case .quickAdd: router.open(.quickAdd(QuickAddTarget(into: "Inbox")))
+        case .quickAdd: router.open(.quickAdd(QuickAddTarget()))
         }
     }
 }

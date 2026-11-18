@@ -6,8 +6,6 @@ struct QuickAddTarget: Hashable {
     var projectId: String?
     var sectionId: String?
     var parentId: String?
-    /// "Inbox", a project's or a section's name, for the sheet's heading.
-    var into: String?
 }
 
 /// The sheets a layout shows. One at a time; task details bring their own editors.
@@ -175,7 +173,7 @@ struct TaskListRow: View {
         Button { router.open(.reschedule([row.id])) } label: { Label("Reschedule", systemImage: "calendar") }
         Menu {
             ForEach(1...4, id: \.self) { priority in
-                Button("Priority \(priority)") { actions.prioritize([row.id], priority) }
+                Button { actions.prioritize([row.id], priority) } label: { PriorityLabel(priority: priority) }
             }
         } label: { Label("Priority", systemImage: "flag") }
         Button { router.open(.move([row.id])) } label: { Label("Move to…", systemImage: "folder") }
@@ -246,7 +244,7 @@ struct SelectionBar: View {
                     bar("folder", "Move") { router.open(.move(ids)) }
                     Menu {
                         ForEach(1...4, id: \.self) { priority in
-                            Button("Priority \(priority)") { actions.prioritize(ids, priority); model.selection.clear() }
+                            Button { actions.prioritize(ids, priority); model.selection.clear() } label: { PriorityLabel(priority: priority) }
                         }
                     } label: { Image(systemName: "flag").frame(width: 44, height: 44) }
                     .accessibilityLabel("Priority")
@@ -289,7 +287,8 @@ struct RescheduleSheet: View {
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
             ForEach(options, id: \.0) { label, date in
-                option("calendar", label, dueLabel(date, today: today) == label ? nil : dueLabel(date, today: today)) { pick(date) }
+                let detail = dueLabel(date, today: today, format: model.datePrefs.format)
+                option("calendar", label, detail == label ? nil : detail) { pick(date) }
             }
             option("calendar.badge.plus", "Pick a date", nil) {
                 router.next = .pickDate(ids)
@@ -329,25 +328,22 @@ struct PickDateSheet: View {
     let ids: Set<String>
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var date = Date()
 
     var body: some View {
         NavigationStack {
-            DatePicker("Date", selection: $date, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .padding(.horizontal)
-                .navigationTitle("Pick a date")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            TaskActions(model).reschedule(ids, to: LocalDate.today(in: .current, now: date))
-                            model.selection.clear()
-                            dismiss()
-                        }
-                    }
+            VStack {
+                DayPicker(initial: nil) { day in
+                    TaskActions(model).reschedule(ids, to: day)
+                    model.selection.clear()
+                    dismiss()
                 }
+                .padding(.horizontal)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            .navigationTitle("Pick a date")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
         .tint(Palette.primary)

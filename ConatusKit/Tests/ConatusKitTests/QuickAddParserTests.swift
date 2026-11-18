@@ -44,6 +44,8 @@ private func text(_ token: QuickAddToken, in input: String) -> String {
         ("x 5.3", p("x").with { $0.dueDate = "2027-03-05" }),
         ("x 29/2", p("x 29/2")),
         ("x 32/1", p("x 32/1")),
+        ("x 30.11.2026", p("x").with { $0.dueDate = "2026-11-30" }), // with a year
+        ("x 1/7/2026", p("x").with { $0.dueDate = "2026-07-01" }), // a year keeps a past date
         ("water plants every day", p("water plants").with { $0.dueDate = "2026-07-14"; $0.recurrence = "every day" }),
         ("review every 2 weeks", p("review").with { $0.dueDate = "2026-07-14"; $0.recurrence = "every 2 weeks" }),
         ("standup every Monday", p("standup").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every monday" }),
@@ -94,6 +96,13 @@ private func text(_ token: QuickAddToken, in input: String) -> String {
         for (input, expected) in Self.cases {
             #expect(parseQuickAdd(input, today: today) == expected, "\(input)")
         }
+    }
+
+    @Test func numericDatesReadMonthFirstForTheMMddyyyyFormat() {
+        #expect(parseQuickAdd("x 3/9", today: today, dateFormat: "MM/dd/yyyy").dueDate == "2027-03-09")
+        #expect(parseQuickAdd("x 11/30/2026", today: today, dateFormat: "MM/dd/yyyy").dueDate == "2026-11-30")
+        #expect(parseQuickAdd("x deadline 11/30", today: today, dateFormat: "MM/dd/yyyy").deadlineDate == "2026-11-30")
+        #expect(parseQuickAdd("x 3/9", today: today, dateFormat: "dd.MM.yyyy").dueDate == "2026-09-03")
     }
 
     @Test func weekdaysRollOverFromAnotherDay() {
