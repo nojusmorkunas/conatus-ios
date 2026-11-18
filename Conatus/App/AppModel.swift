@@ -17,7 +17,8 @@ final class AppModel {
     private(set) var syncState: SyncState = .idle
     /// The account's date (the phone's without a server), moving on at midnight.
     private(set) var today: LocalDate
-    private(set) var weekStart: DayOfWeek
+    /// The account's date format and first day of the week, or the phone's own without a server.
+    private(set) var datePrefs: DatePrefs
     private(set) var notificationsOn: Bool
     private(set) var emailReminders: Bool?
     private(set) var userId: String?
@@ -56,7 +57,7 @@ final class AppModel {
         appearance = store.appearance
         lastSyncAt = store.lastSyncAt
         today = store.today()
-        weekStart = Self.weekStart(store.weekStart)
+        datePrefs = store.datePrefs
         notificationsOn = store.notificationsOn
         emailReminders = store.emailReminders
         userId = store.userId
@@ -92,20 +93,13 @@ final class AppModel {
         container.reminders.onOpen.value = { [weak self] link in self?.link = link }
     }
 
-    private static func weekStart(_ value: Int?) -> DayOfWeek {
-        if let value { return weekStartOf(value) }
-        // The phone's locale decides without a server: Calendar's 1 is Sunday.
-        let first = Calendar.current.firstWeekday
-        return first == 1 ? .sunday : DayOfWeek(rawValue: first - 1) ?? .monday
-    }
-
     private func readSettings() {
         let store = container.store
         session = store.session
         appearance = store.appearance
         lastSyncAt = store.lastSyncAt
         today = store.today()
-        weekStart = Self.weekStart(store.weekStart)
+        datePrefs = store.datePrefs
         notificationsOn = store.notificationsOn
         emailReminders = store.emailReminders
         userId = store.userId

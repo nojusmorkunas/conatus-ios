@@ -1,12 +1,17 @@
 import ConatusKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// The account's date format and first day of the week, which every date on screen follows.
+    @Entry var datePrefs: DatePrefs = .standard
+}
+
 /// How dates read in rows: "Today", "Tomorrow", a weekday or a date, coloured by how soon.
 enum DueText {
     static var use24Hour: Bool { uses24HourClock() }
 
-    static func label(_ row: TaskRow, today: LocalDate) -> String? {
-        let date = row.due.map { dueLabel($0, today: today) }
+    static func label(_ row: TaskRow, today: LocalDate, format: String) -> String? {
+        let date = row.due.map { dueLabel($0, today: today, format: format) }
         let time = row.time.map { timeLabel($0, use24Hour: use24Hour) }
         let parts = [date, time].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -20,12 +25,12 @@ enum DueText {
     }
 
     /// One sentence for VoiceOver, so a row is a single stop.
-    static func spoken(_ row: TaskRow, today: LocalDate) -> String {
+    static func spoken(_ row: TaskRow, today: LocalDate, format: String) -> String {
         var out = row.title
         if row.done { out += ", completed" }
         if row.priority < 4 { out += ", priority \(row.priority)" }
         if let due = row.due, due < today { out += ", overdue" }
-        if let due = row.due { out += ", due \(dueLabel(due, today: today))" }
+        if let due = row.due { out += ", due \(dueLabel(due, today: today, format: format))" }
         if let time = row.time { out += " at \(timeLabel(time, use24Hour: use24Hour))" }
         if row.recurring { out += ", repeats" }
         if let project = row.project, !project.isInbox { out += ", in \(project.name)" }
@@ -45,6 +50,7 @@ struct TaskMeta: View {
     let row: TaskRow
     let today: LocalDate
     var showProject = false
+    @Environment(\.datePrefs) private var datePrefs
 
     var body: some View {
         let project = row.project.flatMap { showProject && !$0.isInbox ? $0 : nil }
@@ -62,10 +68,10 @@ struct TaskMeta: View {
                     let color = DueText.color(due, today: today)
                     HStack(spacing: 3) {
                         if row.recurring { Image(systemName: "repeat").font(.icon(11)).foregroundStyle(color) }
-                        item("calendar", DueText.label(row, today: today) ?? "", color)
+                        item("calendar", DueText.label(row, today: today, format: datePrefs.format) ?? "", color)
                     }
                 }
-                if let deadline = row.deadline { item("flag", dueLabel(deadline, today: today), Palette.muted) }
+                if let deadline = row.deadline { item("flag", deadlineLabel(deadline, today: today, format: datePrefs.format), Palette.muted) }
                 if let minutes = row.minutes { item("timer", durationLabel(minutes), Palette.muted) }
                 if row.comments > 0 { item("bubble.left", "\(row.comments)", Palette.muted) }
                 ForEach(row.labels, id: \.id) { label in item("tag", label.name, Palette.muted, tint: Hue(name: label.color).dot) }
@@ -93,6 +99,7 @@ struct TaskRowView: View {
     var selected = false
     var onToggle: (Bool) -> Void
 
+    @Environment(\.datePrefs) private var datePrefs
     @State private var checking = false
 
     var body: some View {
@@ -129,7 +136,7 @@ struct TaskRowView: View {
             .padding(.top, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(DueText.spoken(row, today: today))
+            .accessibilityLabel(DueText.spoken(row, today: today, format: datePrefs.format))
             if showProject, let project = row.project, !project.isInbox {
                 HStack(spacing: 5) {
                     Text(project.name)

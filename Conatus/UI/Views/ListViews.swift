@@ -35,16 +35,20 @@ struct ChangesNotice: View {
     }
 }
 
-/// A date's heading: "Today", "Tomorrow", a weekday or a date, with the full date beside it when that adds anything.
+/// A date's heading: "Today", "Tomorrow", a weekday or a date, with the date beside it when that adds anything.
+/// [past] days, such as completions, say "Yesterday" and name the weekdays before today.
 struct DayHeading: View {
     let date: LocalDate
     let today: LocalDate
     var count: Int?
     var rule = false
+    var past = false
+
+    @Environment(\.datePrefs) private var datePrefs
 
     var body: some View {
-        let label = dueLabel(date, today: today)
-        let full = fullDate(date)
+        let label = past ? pastDateLabel(date, today: today, format: datePrefs.format) : dueLabel(date, today: today, format: datePrefs.format)
+        let full = formatDate(date, format: datePrefs.format)
         HStack(spacing: 6) {
             SectionHeading(title: label, count: count, rule: rule)
             if !rule && full != label {
@@ -54,12 +58,17 @@ struct DayHeading: View {
     }
 }
 
-/// "Thursday 29 October" in the phone's language.
-func fullDate(_ date: LocalDate) -> String {
+/// "Thursday 29 October 2026" in the phone's language, for VoiceOver.
+func spokenDate(_ date: LocalDate) -> String {
     let formatter = DateFormatter()
-    formatter.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
+    formatter.setLocalizedDateFormatFromTemplate("EEEEdMMMMyyyy")
     formatter.timeZone = TimeZone(identifier: "UTC")
     return formatter.string(from: date.startOfDay(in: TimeZone(identifier: "UTC")!))
+}
+
+/// "Thursday 29.10.2026": the weekday in the phone's language, then the date in the account's format.
+func weekdayAndDate(_ date: LocalDate, format: String) -> String {
+    Calendar.current.weekdaySymbols[date.weekday] + " " + formatDate(date, format: format)
 }
 
 /// A plain list in the app's colours, as every layout's lists are.
@@ -97,7 +106,7 @@ struct TodayList: View {
     var body: some View {
         ConatusList {
             if showDate {
-                Text(fullDate(model.today))
+                Text(weekdayAndDate(model.today, format: model.datePrefs.format))
                     .textStyle(.bodyLarge)
                     .foregroundStyle(Palette.onSurfaceVariant)
                     .plainRow(bottom: 8)
@@ -151,7 +160,7 @@ struct UpcomingList: View {
         ConatusList {
             if let state {
                 if calendar {
-                    MonthGrid(month: shownMonth, today: today, selected: day, weekStart: model.weekStart, counts: state.counts) { date in
+                    MonthGrid(month: shownMonth, today: today, selected: day, weekStart: model.datePrefs.weekStart, counts: state.counts) { date in
                         selected = date
                         month = YearMonth(date)
                     } onMonth: { month = $0 }
@@ -179,7 +188,7 @@ struct UpcomingList: View {
             Color.clear.frame(height: 16).plainRow()
         }
         .refreshable { await model.refresh() }
-        .observing(model.db, id: [today.iso, shownMonth.atDay(1).iso, day.iso, "\(model.weekStart.rawValue)"], { [weekStart = model.weekStart] db in
+        .observing(model.db, id: [today.iso, shownMonth.atDay(1).iso, day.iso, "\(model.datePrefs.weekStart.rawValue)"], { [weekStart = model.datePrefs.weekStart] db in
             try UpcomingState.fetch(db, today: today, month: shownMonth, weekStart: weekStart, selected: day)
         }) { state = $0 }
     }
@@ -189,9 +198,10 @@ struct UpcomingList: View {
 struct MonthGrid: View {
     let month: YearMonth
     let today: LocalDate
-    let selected: LocalDate
+    let selected: LocalDate?
     let weekStart: DayOfWeek
-    let counts: [LocalDate: Int]
+    /// Tasks on each date, for Upcoming. Nil for a date picker, which shows none.
+    var counts: [LocalDate: Int]?
     let onPick: (LocalDate) -> Void
     let onMonth: (YearMonth) -> Void
 
@@ -241,7 +251,7 @@ struct MonthGrid: View {
     private func cell(_ date: LocalDate) -> some View {
         let inMonth = date.month == month.month
         let isSelected = date == selected
-        let count = counts[date] ?? 0
+        let count = counts?[date] ?? 0
         return Button { onPick(date) } label: {
             VStack(spacing: 3) {
                 Text("\(date.day)")
@@ -266,7 +276,7 @@ struct MonthGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(fullDate(date)), \(count == 0 ? "no tasks" : count == 1 ? "1 task" : "\(count) tasks")")
+        .accessibilityLabel(spokenDate(date) + (counts == nil ? "" : count == 0 ? ", no tasks" : count == 1 ? ", 1 task" : ", \(count) tasks"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -363,7 +373,7 @@ struct CompletedList: View {
                 ForEach(days) { group in
                     Section {
                         ForEach(group.rows) { TaskListRow(row: $0, today: today) }
-                    } header: { DayHeading(date: group.date, today: today, count: nil, rule: rule).plainRow() }
+                    } header: { DayHeading(date: group.date, today: today, count: nil, rule: rule, past: true).plainRow() }
                 }
             }
         }

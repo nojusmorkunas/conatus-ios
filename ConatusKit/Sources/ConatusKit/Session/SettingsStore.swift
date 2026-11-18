@@ -135,6 +135,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let local = "local_only"
         static let board = "board_projects"
         static let weekStart = "week_start"
+        static let dateFormat = "date_format"
         static let userId = "user_id"
         static let emailReminders = "email_reminders"
         static let emailRemindersAvailable = "email_reminders_available"
@@ -264,6 +265,7 @@ public final class SettingsStore: @unchecked Sendable {
             $0.set(user.name, forKey: Keys.name)
             $0.set(user.timezone, forKey: Keys.timezone)
             if let weekStart = user.weekStart { $0.set(weekStart, forKey: Keys.weekStart) }
+            if let dateFormat = user.dateFormat { $0.set(dateFormat, forKey: Keys.dateFormat) }
             if let email = user.emailReminders { $0.set(email, forKey: Keys.emailReminders) }
             $0.set(user.emailRemindersAvailable, forKey: Keys.emailRemindersAvailable)
             $0.set(user.pushReminders, forKey: Keys.serverPushesReminders)
@@ -308,6 +310,14 @@ public final class SettingsStore: @unchecked Sendable {
     public var weekStart: Int? {
         lock.withLock { defaults.bool(forKey: Keys.hasToken) ? defaults.object(forKey: Keys.weekStart) as? Int : nil }
     }
+
+    /// The account's date format, such as "dd.MM.yyyy"; nil without a server (the phone's locale decides).
+    public var dateFormat: String? {
+        lock.withLock { defaults.bool(forKey: Keys.hasToken) ? defaults.string(forKey: Keys.dateFormat) : nil }
+    }
+
+    /// The account's date format and first day of the week, or the phone's own without a server.
+    public var datePrefs: DatePrefs { DatePrefs(format: dateFormat, weekStart: weekStart) }
 
     /// Whether the server posts this phone's reminders by push, so it schedules none itself.
     public var pushCoversReminders: Bool {

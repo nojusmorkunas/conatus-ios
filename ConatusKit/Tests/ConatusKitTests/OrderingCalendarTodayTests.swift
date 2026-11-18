@@ -151,24 +151,64 @@ import Testing
     private let today = LocalDate(year: 2026, month: 10, day: 26)! // a Monday
     private let en = Locale(identifier: "en_GB")
 
-    @Test func namesNearbyDays() {
-        #expect(dueLabel(today, today: today, locale: en) == "Today")
-        #expect(dueLabel(today.plusDays(1), today: today, locale: en) == "Tomorrow")
-        #expect(dueLabel(today.minusDays(1), today: today, locale: en) == "Yesterday")
-        #expect(dueLabel(today.plusDays(2), today: today, locale: en) == "Wednesday")
-        #expect(dueLabel(today.plusDays(6), today: today, locale: en) == "Sunday")
+    private let dots = "dd.MM.yyyy"
+
+    @Test func datesFollowEachOfTheAccountsFormats() {
+        let date = LocalDate(year: 2026, month: 3, day: 9)!
+        #expect(formatDate(date, format: "yyyy-MM-dd") == "2026-03-09")
+        #expect(formatDate(date, format: "MM/dd/yyyy") == "03/09/2026")
+        #expect(formatDate(date, format: "dd/MM/yyyy") == "09/03/2026")
+        #expect(formatDate(date, format: "dd.MM.yyyy") == "09.03.2026")
+        #expect(formatDate(date, format: dateFormatFor("dd.MM.yyyy", locale: Locale(identifier: "en_US"))) == "09.03.2026")
     }
 
-    @Test func fallsBackToTheDateWithAYearOnlyWhenItDiffers() {
-        #expect(dueLabel(today.plusDays(7), today: today, locale: en) == "2 Nov")
-        #expect(dueLabel(today.minusDays(2), today: today, locale: en) == "24 Oct")
-        #expect(dueLabel(LocalDate(year: 2027, month: 1, day: 5)!, today: today, locale: en) == "5 Jan 2027")
+    @Test func withoutAKnownFormatThePhonesOwnOrderDecides() {
+        #expect(dateFormatFor(nil, locale: Locale(identifier: "en_US")) == "MM/dd/yyyy")
+        #expect(dateFormatFor(nil, locale: Locale(identifier: "en_GB")) == "dd/MM/yyyy")
+        #expect(dateFormatFor(nil, locale: Locale(identifier: "de_DE")) == "dd.MM.yyyy")
+        #expect(dateFormatFor("d MMM", locale: Locale(identifier: "sv_SE")) == "yyyy-MM-dd")
+    }
+
+    @Test func withoutAServerThePhonesFirstDayOfTheWeekApplies() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 1
+        #expect(DatePrefs(format: nil, weekStart: nil, locale: en, calendar: calendar).weekStart == .sunday)
+        calendar.firstWeekday = 2
+        #expect(DatePrefs(format: nil, weekStart: nil, locale: en, calendar: calendar).weekStart == .monday)
+        #expect(DatePrefs(format: "MM/dd/yyyy", weekStart: 6, locale: en, calendar: calendar) == DatePrefs(format: "MM/dd/yyyy", weekStart: .saturday))
+    }
+
+    @Test func namesTheComingDays() {
+        #expect(dueLabel(today, today: today, format: dots, locale: en) == "Today")
+        #expect(dueLabel(today.plusDays(1), today: today, format: dots, locale: en) == "Tomorrow")
+        #expect(dueLabel(today.plusDays(2), today: today, format: dots, locale: en) == "Wednesday")
+        #expect(dueLabel(today.plusDays(6), today: today, format: dots, locale: en) == "Sunday")
+    }
+
+    @Test func anyOtherDayIsTheDateInTheAccountsFormat() {
+        #expect(dueLabel(today.plusDays(7), today: today, format: dots, locale: en) == "02.11.2026")
+        #expect(dueLabel(today.minusDays(1), today: today, format: dots, locale: en) == "25.10.2026")
+        #expect(dueLabel(LocalDate(year: 2027, month: 1, day: 5)!, today: today, format: "MM/dd/yyyy", locale: en) == "01/05/2027")
+    }
+
+    @Test func daysGoneByNameThePastWeek() {
+        #expect(pastDateLabel(today, today: today, format: dots, locale: en) == "Today")
+        #expect(pastDateLabel(today.minusDays(1), today: today, format: dots, locale: en) == "Yesterday")
+        #expect(pastDateLabel(today.minusDays(6), today: today, format: dots, locale: en) == "Tuesday")
+        #expect(pastDateLabel(today.minusDays(7), today: today, format: dots, locale: en) == "19.10.2026")
+        #expect(pastDateLabel(today.plusDays(1), today: today, format: dots, locale: en) == "27.10.2026")
+    }
+
+    @Test func deadlinesReadBackOnceTheyveGoneBy() {
+        #expect(deadlineLabel(today.minusDays(1), today: today, format: dots, locale: en) == "Yesterday")
+        #expect(deadlineLabel(today.plusDays(1), today: today, format: dots, locale: en) == "Tomorrow")
+        #expect(deadlineLabel(today.plusDays(21), today: today, format: dots, locale: en) == "16.11.2026")
     }
 
     @Test func theShortFormAbbreviatesWeekdaysButKeepsTomorrowWhole() {
-        #expect(shortDueLabel(today.plusDays(1), today: today, locale: en) == "Tomorrow")
-        #expect(shortDueLabel(today.plusDays(2), today: today, locale: en) == "Wed")
-        #expect(shortDueLabel(today.plusDays(7), today: today, locale: en) == "2 Nov")
+        #expect(shortDueLabel(today.plusDays(1), today: today, format: dots, locale: en) == "Tomorrow")
+        #expect(shortDueLabel(today.plusDays(2), today: today, format: dots, locale: en) == "Wed")
+        #expect(shortDueLabel(today.plusDays(7), today: today, format: dots, locale: en) == "02.11.2026")
     }
 
     @Test func timesFollowThePhonesClockFormat() {

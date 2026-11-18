@@ -15,7 +15,7 @@ Conatus for iOS is the iPhone app for [Conatus](https://github.com/nojusmorkunas
 
 - **Three layouts** to choose from in Settings. Comfortable has big rows, swipe actions and tabs at the bottom, for one hand. Compact fits a task on each line and puts every list in a tab. Web has a sidebar like the web app's, which becomes a real sidebar on iPad.
 - **Views:** Today, Upcoming with a month calendar, projects with sections, sub-tasks and a board view, labels, search, Completed and Trash.
-- **[Quick add](https://github.com/nojusmorkunas/conatus/blob/main/docs/natural-language.md)** reads dates, repeats, `p1`, `#project`, `@label`, deadlines, durations and "remind me" from the task name, the same way as the web, and works offline too. The phrases it recognises are highlighted as you type.
+- **[Quick add](https://github.com/nojusmorkunas/conatus/blob/main/docs/natural-language.md)** reads dates, repeats, `p1`, `#project`, `@label`, deadlines, durations and "remind me" from the task name, the same way as the web, and works offline too. The phrases it recognises are highlighted as you type, and every field can also be set by tapping its chip.
 - **Reminders** arrive as notifications with Complete and Snooze, scheduled on the phone, so they come on time without a connection.
 - **Task details:** recurring tasks, deadlines, durations, priorities, labels, comments and reminders.
 - **Multi-select:** a long press opens a menu that starts selecting, to complete, move, reschedule, reprioritise or delete several tasks at once. There's undo after every completion and delete.

@@ -29,7 +29,7 @@ struct TaskEditorSheet: View {
                 edit(time == nil ? TaskEdit(dueTime: .init(nil)) : TaskEdit(dueDate: dateIfMissing, dueTime: .init(time)))
             }
         case .repeats:
-            RepeatEditor(initial: task.recurrence ?? "") { rule in
+            RepeatEditor(initial: task.recurrence, date: task.dueDate.flatMap(LocalDate.init(iso:)) ?? today) { rule in
                 // Saved in the server's own wording; a repeat without a date starts on its first day.
                 let start: TaskEdit.Field<String>? = rule != nil && task.dueDate == nil
                     ? .init((try? firstOccurrence(rule!, today: today.iso)) ?? today.iso) : nil

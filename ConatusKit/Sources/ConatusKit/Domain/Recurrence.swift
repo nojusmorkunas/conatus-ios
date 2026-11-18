@@ -303,3 +303,85 @@ public func firstOccurrence(_ rule: String, today: String) throws -> String {
     guard let canonical = parseRecurrence(rule) else { throw RecurrenceError.unsupported(rule) }
     return intervalRule.matches(canonical) ? today : try nextOccurrence(canonical, from: today, today: today)
 }
+
+// MARK: The repeat picker
+
+/// A rule as the repeat picker's choices, so repeats can be set without typing them.
+public struct RepeatParts: Equatable, Sendable {
+    /// "day", "week", "month" or "year".
+    public var unit: String
+    public var every: Int
+    /// Weekly: 0 for Sunday to 6 for Saturday. Empty follows the task's own date.
+    public var days: Set<Int>
+    /// Monthly: "15th", "last day", "2nd tuesday" or "last friday". Nil follows the task's own date.
+    public var anchor: String?
+    /// "every!": the schedule restarts from the day the task is completed.
+    public var fromCompletion: Bool
+
+    public init(unit: String = "day", every: Int = 1, days: Set<Int> = [], anchor: String? = nil, fromCompletion: Bool = false) {
+        self.unit = unit
+        self.every = every
+        self.days = days
+        self.anchor = anchor
+        self.fromCompletion = fromCompletion
+    }
+
+    /// The canonical rule, or nil when [every] is out of range. Days and anchors only apply where the rules can say them.
+    public func rule() -> String? {
+        let body: String
+        if unit == "month" && every == 1, let anchor {
+            body = anchor
+        } else if unit == "week" && every == 1 && days == [1, 2, 3, 4, 5] {
+            body = "weekday"
+        } else if unit == "week" && every == 1 && !days.isEmpty {
+            body = days.sorted().map { weekdayNames[$0] }.joined(separator: ", ")
+        } else if unit == "week" && every == 2 && days.count == 1 {
+            body = "other \(weekdayNames[days.first!])"
+        } else {
+            body = "\(every) \(unit)s"
+        }
+        return parseRecurrence("\(fromCompletion ? "every!" : "every") \(body)")
+    }
+}
+
+private let intervalBody = Rx("^(?:(\\d+) )?(day|week|month|year)s?$")
+
+/// The part of a canonical rule after "every" or "every!".
+private func ruleBody(_ canonical: String) -> String {
+    canonical.firstIndex(of: " ").map { String(canonical[canonical.index(after: $0)...]) } ?? ""
+}
+
+/// [rule] taken apart for the picker, or nil when it isn't a repeat.
+public func repeatParts(_ rule: String) -> RepeatParts? {
+    guard let canonical = parseRecurrence(rule) else { return nil }
+    let fromCompletion = canonical.hasPrefix("every! ")
+    let body = ruleBody(canonical)
+    let days = (body.hasPrefix("other ") ? String(body.dropFirst(6)) : body).components(separatedBy: ", ").map(weekdayIndex)
+    if let interval = intervalBody.find(body) {
+        return RepeatParts(unit: interval.groupValues[2], every: Int(interval.groupValues[1]) ?? 1, fromCompletion: fromCompletion)
+    }
+    if body == "weekday" { return RepeatParts(unit: "week", days: [1, 2, 3, 4, 5], fromCompletion: fromCompletion) }
+    if days.allSatisfy({ $0 >= 0 }) {
+        return RepeatParts(unit: "week", every: body.hasPrefix("other ") ? 2 : 1, days: Set(days), fromCompletion: fromCompletion)
+    }
+    return RepeatParts(unit: "month", anchor: body, fromCompletion: fromCompletion)
+}
+
+/// [rule] in words for the screen: "Every Monday and Friday", "Every month on the 15th", "Every 2 weeks after completion".
+public func repeatLabel(_ rule: String) -> String {
+    guard let canonical = parseRecurrence(rule) else { return rule.prefix(1).uppercased() + rule.dropFirst() }
+    let body = ruleBody(canonical)
+    func named(_ words: String) -> String {
+        words.components(separatedBy: " ").map { weekdayIndex($0) >= 0 ? $0.prefix(1).uppercased() + $0.dropFirst() : $0 }.joined(separator: " ")
+    }
+    let days = body.components(separatedBy: ", ").map(named)
+    let words: String
+    if intervalBody.matches(body) || body == "weekday" || body.hasPrefix("other ") {
+        words = named(body)
+    } else if days.allSatisfy({ weekdayIndex($0) >= 0 }) {
+        words = days.count == 1 ? days[0] : days.dropLast().joined(separator: ", ") + " and " + days.last!
+    } else {
+        words = "month on the \(named(body))"
+    }
+    return "Every \(words)" + (canonical.hasPrefix("every! ") ? " after completion" : "")
+}

@@ -95,7 +95,7 @@ struct ListPage: View {
         Group {
             if let state, state.board {
                 BoardView(state: state) { section in
-                    router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section?.id, into: section?.name ?? state.title)))
+                    router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section?.id)))
                 }
             } else {
                 ConatusList {
@@ -124,7 +124,7 @@ struct ListPage: View {
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
             if showsAddButton, projectId != nil, !model.selection.active {
-                AddButton { router.open(.quickAdd(QuickAddTarget(projectId: projectId, into: state?.title))) }
+                AddButton { router.open(.quickAdd(QuickAddTarget(projectId: projectId))) }
                     .padding(.trailing, 20)
                     .padding(.bottom, 12)
             }
@@ -242,7 +242,7 @@ struct ListPage: View {
         return HStack {
             SectionHeading(title: section.name, count: count)
             Menu {
-                Button { router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section.id, into: section.name))) } label: { Label("Add task", systemImage: "plus") }
+                Button { router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section.id))) } label: { Label("Add task", systemImage: "plus") }
                 Button { naming = SectionNaming(title: "Rename section", text: section.name, action: "Rename", section: section) } label: { Label("Rename", systemImage: "pencil") }
                 if index > 0 { Button { moveSection(section, up: true, sections: sections) } label: { Label("Move up", systemImage: "arrow.up") } }
                 if index < sections.count - 1 { Button { moveSection(section, up: false, sections: sections) } label: { Label("Move down", systemImage: "arrow.down") } }
@@ -627,6 +627,9 @@ struct ArchivedProjectsSheet: View {
 /// Moves tasks to a project or one of its sections.
 struct MoveSheet: View {
     let ids: Set<String>
+    /// Quick add's own: where its task would go now, and what to do with a choice, since there's no task to move yet.
+    var place: (projectId: String, sectionId: String?)?
+    var onPick: ((String, String?) -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -653,7 +656,7 @@ struct MoveSheet: View {
                 }
             }
             .listStyle(.plain)
-            .navigationTitle(ids.count > 1 ? "Move \(ids.count) tasks" : "Move to")
+            .navigationTitle(onPick != nil ? "Project" : ids.count > 1 ? "Move \(ids.count) tasks" : "Move to")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
@@ -666,6 +669,10 @@ struct MoveSheet: View {
             guard let read else { return }
             lookups = read.0
             sections = read.1
+            if let place {
+                current = place
+                return
+            }
             // Where they are now, if they're together.
             if let first = read.2.first, read.2.allSatisfy({ $0.projectId == first.projectId && $0.sectionId == first.sectionId }) {
                 current = (first.projectId, first.sectionId)
@@ -689,6 +696,10 @@ struct MoveSheet: View {
     }
 
     private func move(_ projectId: String, _ sectionId: String?) {
+        if let onPick {
+            onPick(projectId, sectionId)
+            return dismiss()
+        }
         TaskActions(model).move(ids, projectId: projectId, sectionId: sectionId)
         model.selection.clear()
         dismiss()

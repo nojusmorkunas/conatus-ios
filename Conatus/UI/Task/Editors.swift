@@ -4,7 +4,7 @@ import SwiftUI
 // The sheets task details open for one property. Every choice becomes a TaskEdit (or a labels
 // change) that goes through the queue.
 
-/// A date, or none. Today and Tomorrow are a tap away.
+/// A date, or none. Today and Tomorrow are a tap away, and a tap in the month picks any other.
 struct DateEditor: View {
     let title: String
     let initial: String?
@@ -13,7 +13,6 @@ struct DateEditor: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var date = Date()
 
     var body: some View {
         NavigationStack {
@@ -24,22 +23,19 @@ struct DateEditor: View {
                     quick("Next week", model.today.plusDays(7))
                 }
                 .padding(.horizontal)
-                DatePicker(title, selection: $date, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .padding(.horizontal)
+                DayPicker(initial: initial.flatMap(LocalDate.init(iso:))) { day in
+                    onPick(day)
+                    dismiss()
+                }
+                .padding(.horizontal)
                 Spacer(minLength: 0)
             }
+            .padding(.top, 8)
             .background(Palette.sheet)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        onPick(LocalDate.today(in: .current, now: date))
-                        dismiss()
-                    }
-                }
                 ToolbarItem(placement: .bottomBar) {
                     if initial != nil {
                         Button(clearTitle, role: .destructive) {
@@ -52,9 +48,6 @@ struct DateEditor: View {
         }
         .presentationDetents([.large])
         .tint(Palette.primary)
-        .onAppear {
-            if let initial, let local = LocalDate(iso: initial) { date = local.startOfDay(in: .current) }
-        }
     }
 
     private func quick(_ label: String, _ day: LocalDate) -> some View {
@@ -63,6 +56,24 @@ struct DateEditor: View {
             dismiss()
         }
         .buttonStyle(.conatusOutlined)
+    }
+}
+
+/// A month to pick a date from, a tap picking it. Weeks start on the account's first day, which
+/// iOS's own date picker can't do: it only follows the phone's region.
+struct DayPicker: View {
+    let initial: LocalDate?
+    let onPick: (LocalDate) -> Void
+
+    @Environment(\.datePrefs) private var datePrefs
+    @State private var month: YearMonth?
+
+    var body: some View {
+        // The phone's own day, as iOS's picker marked it.
+        let today = LocalDate.today(in: .current, now: Date())
+        MonthGrid(month: month ?? YearMonth(initial ?? today), today: today, selected: initial, weekStart: datePrefs.weekStart, onPick: onPick) {
+            month = $0
+        }
     }
 }
 
@@ -111,64 +122,280 @@ struct TimeEditor: View {
     }
 }
 
-/// A repeat in words, checked as it's typed, saved in the server's own wording.
+/// How a task repeats: the usual ways for its [date] in one tap, or any other built from parts.
+/// [date] is the task's date, or today when it has none.
 struct RepeatEditor: View {
-    let initial: String
+    let initial: String?
+    let date: LocalDate
     let onSave: (String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    private let suggestions = ["every day", "every weekday", "every week", "every 2 weeks", "every month", "every year", "every Monday", "every 15th", "every last day"]
 
     var body: some View {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        let rule = parseRecurrence(trimmed)
-        let problem = !trimmed.isEmpty && rule == nil
+        let current = initial.flatMap(parseRecurrence)
+        let presets = ["every day", "every weekday", "every \(weekdayNames[date.weekday])", "every \(ordinal(date.day))", "every year"]
+        // A repeat made another way leads, picked.
+        let shown = (current.map { presets.contains($0) ? [] : [$0] } ?? []) + presets
         NavigationStack {
-            Form {
+            List {
                 Section {
-                    TextField("For example every Monday", text: $text)
-                        .focused($focused)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit { if !problem { save(rule) } }
-                } footer: {
-                    if problem {
-                        Text("Conatus can't read that as a repeat.").foregroundStyle(Palette.error)
-                    } else if let rule {
-                        Text("Repeats \(rule).")
-                    } else {
-                        Text("For example every day, every Monday, every 2 weeks or every 15th. every! repeats from the day it's completed. Leave empty to stop repeating.")
+                    ForEach(shown, id: \.self) { rule in
+                        Button { save(rule) } label: {
+                            HStack {
+                                Text(repeatLabel(rule)).foregroundStyle(Palette.onSurface)
+                                Spacer()
+                                if rule == current { Image(systemName: "checkmark").foregroundStyle(Palette.onSurface) }
+                            }
+                        }
+                        .accessibilityAddTraits(rule == current ? .isSelected : [])
                     }
+                    NavigationLink("Custom") { RepeatBuilder(initial: initial, date: date) { save($0) } }
+                        .foregroundStyle(Palette.onSurface)
                 }
-                Section("Suggestions") {
-                    ForEach(suggestions, id: \.self) { suggestion in
-                        Button(suggestion) { save(parseRecurrence(suggestion)) }.foregroundStyle(Palette.onSurface)
+                if initial != nil {
+                    Section {
+                        Button("Doesn't repeat", role: .destructive) { save(nil) }
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Palette.sheet)
             .navigationTitle("Repeats")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(rule) }.disabled(problem) }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
         .tint(Palette.primary)
-        .onAppear {
-            text = initial
-            focused = true
-        }
     }
 
     private func save(_ rule: String?) {
         onSave(rule)
         dismiss()
+    }
+}
+
+/// A repeat built from parts: how often, and on which days. The day choices start from [date].
+private struct RepeatBuilder: View {
+    let date: LocalDate
+    let onSave: (String) -> Void
+
+    @Environment(\.datePrefs) private var datePrefs
+    @State private var unit: String
+    @State private var everyText: String
+    @State private var days: Set<Int>
+    @State private var fromCompletion: Bool
+    @State private var monthMode: MonthMode
+    @State private var dayText: String
+    /// 1 to 5 for the first to the fifth, 0 for the last.
+    @State private var nth: Int
+    @State private var nthDay: Int
+
+    /// Monthly: a day of the month, a weekday of the month, or the last day.
+    private enum MonthMode: Hashable { case day, weekday, last }
+
+    init(initial: String?, date: LocalDate, onSave: @escaping (String) -> Void) {
+        self.date = date
+        self.onSave = onSave
+        let start = initial.flatMap(repeatParts) ?? RepeatParts()
+        // "2nd tuesday" or "last friday", as opposed to "15th" and "last day".
+        let weekday = start.anchor
+            .flatMap { try? /^(last|\d)\w* (\w+)$/.wholeMatch(in: $0) }
+            .map { (position: String($0.output.1), day: weekdayIndex(String($0.output.2))) }
+            .flatMap { $0.day >= 0 ? $0 : nil }
+        let mode: MonthMode = start.anchor == "last day" ? .last : weekday != nil ? .weekday : .day
+        _unit = State(initialValue: start.unit)
+        _everyText = State(initialValue: String(start.every))
+        // A weekly repeat with no days of its own starts on the date's weekday, so the row shows which.
+        _days = State(initialValue: start.days.isEmpty ? [date.weekday] : start.days)
+        _fromCompletion = State(initialValue: start.fromCompletion)
+        _monthMode = State(initialValue: mode)
+        _dayText = State(initialValue: mode == .day ? start.anchor.map { String($0.prefix { $0.isNumber }) } ?? String(date.day) : String(date.day))
+        _nth = State(initialValue: weekday.map { Int($0.position) ?? 0 } ?? ((date.day - 1) / 7 + 1))
+        _nthDay = State(initialValue: weekday?.day ?? date.weekday)
+    }
+
+    var body: some View {
+        let every = Int(everyText).flatMap { (1...999).contains($0) ? $0 : nil }
+        let day = Int(dayText).flatMap { (1...31).contains($0) ? $0 : nil }
+        // Every second week takes one day: the first picked, in the order the row shows them.
+        let first = datePrefs.weekStart.rawValue % 7
+        let shownDays = every == 2 && days.count > 1 ? [days.min { ($0 - first + 7) % 7 < ($1 - first + 7) % 7 }!] : days
+        let anchor: String? = switch monthMode {
+        case .day: day.map(ordinal)
+        case .weekday: "\(nth == 0 ? "last" : ordinal(nth)) \(weekdayNames[nthDay])"
+        case .last: "last day"
+        }
+        let monthly = unit == "month" && every == 1
+        let weekdays = unit == "week" && (every == 1 || every == 2)
+        let problem: String? = every == nil ? "Enter a number from 1 to 999." : monthly && monthMode == .day && day == nil ? "Enter a day from 1 to 31." : nil
+        let rule = problem == nil ? every.flatMap { RepeatParts(unit: unit, every: $0, days: shownDays, anchor: anchor, fromCompletion: fromCompletion).rule() } : nil
+        Form {
+            Section {
+                HStack {
+                    Text("Every")
+                    TextField("How many", text: $everyText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .onChange(of: everyText) { _, new in everyText = String(new.filter(\.isNumber).prefix(3)) }
+                }
+                Picker("Unit", selection: $unit) {
+                    ForEach(["day", "week", "month", "year"], id: \.self) { name in
+                        Text((every == 1 ? name : name + "s").capitalized).tag(name)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+            if weekdays {
+                Section {
+                    WeekdayToggles(picked: shownDays) { picked in
+                        if shownDays.contains(picked) {
+                            days = shownDays.subtracting([picked])
+                        } else {
+                            days = every == 2 ? [picked] : shownDays.union([picked])
+                        }
+                    }
+                } footer: {
+                    if every == 2 { Text("Every 2 weeks repeats on one day.") }
+                }
+            }
+            if monthly {
+                Section {
+                    Picker("Repeats", selection: $monthMode) {
+                        Text("On a day of the month").tag(MonthMode.day)
+                        Text("On a weekday").tag(MonthMode.weekday)
+                        Text("On the last day of the month").tag(MonthMode.last)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    if monthMode == .day {
+                        HStack {
+                            Text("Day of the month")
+                            TextField("Day", text: $dayText)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .onChange(of: dayText) { _, new in dayText = String(new.filter(\.isNumber).prefix(2)) }
+                        }
+                    }
+                    if monthMode == .weekday {
+                        Picker("Which", selection: $nth) {
+                            ForEach(1...5, id: \.self) { Text(ordinal($0)).tag($0) }
+                            Text("Last").tag(0)
+                        }
+                        .pickerStyle(.segmented)
+                        WeekdayToggles(picked: [nthDay]) { nthDay = $0 }
+                    }
+                }
+            }
+            Section {
+                Toggle("Count from the day it's completed", isOn: $fromCompletion)
+            } footer: {
+                Text(problem ?? rule.map(repeatLabel) ?? "")
+                    .foregroundStyle(problem == nil ? Palette.onSurfaceVariant : Palette.error)
+            }
+        }
+        .navigationTitle("Custom")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { if let rule { onSave(rule) } }.disabled(rule == nil)
+            }
+        }
+    }
+}
+
+/// The seven days from the account's first day of the week; 0 is Sunday, as the rules count.
+private struct WeekdayToggles: View {
+    let picked: Set<Int>
+    let onPick: (Int) -> Void
+
+    @Environment(\.datePrefs) private var datePrefs
+
+    var body: some View {
+        let calendar = Calendar.current
+        HStack(spacing: 4) {
+            ForEach(0..<7, id: \.self) { offset in
+                let index = (datePrefs.weekStart.rawValue % 7 + offset) % 7
+                let on = picked.contains(index)
+                Button { onPick(index) } label: {
+                    Text(calendar.shortWeekdaySymbols[index])
+                        .textStyle(.labelMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .foregroundStyle(on ? Palette.onPrimary : Palette.onSurface)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(on ? Palette.primary : Color.clear, in: .conatusSmall)
+                        .overlay {
+                            if !on { RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(Palette.outlineVariant) }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(calendar.weekdaySymbols[index])
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+}
+
+/// A task's description, with room for more than a line, for quick add's Description chip.
+struct DescriptionEditor: View {
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(initial: String, onSave: @escaping (String) -> Void) {
+        self.onSave = onSave
+        _text = State(initialValue: initial)
+    }
+
+    var body: some View {
+        let problem = tooLong(text, limit: MaxLength.description)
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Description", text: $text, axis: .vertical)
+                        .lineLimit(4...12)
+                        .focused($focused)
+                    LimitNotice(problem)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Palette.sheet)
+            .navigationTitle("Description")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        onSave(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dismiss()
+                    }
+                    .disabled(problem != nil)
+                }
+            }
+        }
+        .tint(Palette.primary)
+        .presentationDetents([.medium, .large])
+        .task {
+            try? await Task.sleep(for: .milliseconds(150))
+            focused = true
+        }
+    }
+}
+
+/// "Priority 2" with its flag in the priority's colour. Priority 4 is the plain one, so its flag stays the colour of the text.
+struct PriorityLabel: View {
+    let priority: Int
+
+    var body: some View {
+        Label {
+            Text("Priority \(priority)")
+        } icon: {
+            // A menu draws its images as templates unless they carry their own colour.
+            let colour = priority < 4 ? UIColor(Palette.priority(priority)) : UIColor.secondaryLabel
+            Image(uiImage: UIImage(systemName: "flag.fill")?.withTintColor(colour, renderingMode: .alwaysOriginal) ?? UIImage())
+        }
     }
 }
 
@@ -246,9 +473,12 @@ struct LabelsEditor: View {
 }
 
 /// A task's reminders with Remove, quick ones, and a date and time; says when notifications can't come.
+/// Quick add passes [onAdd] and [onRemove], since its task isn't saved yet: the reminders go with it.
 struct RemindersEditor: View {
     let task: TaskEntity
     let reminders: [ReminderEntity]
+    var onAdd: ((Int64) -> Void)?
+    var onRemove: ((ReminderEntity) -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -260,7 +490,7 @@ struct RemindersEditor: View {
     var body: some View {
         // Reminders go by the phone's clock, the one the person setting them is looking at, whatever the account's time zone.
         let zone = TimeZone.current
-        let today = LocalDate.today(in: zone, now: Date())
+        let format = model.datePrefs.format
         let choices = reminderChoices(
             dueDate: task.dueDate, dueTime: task.dueTime, zone: zone, now: nowMillis(), existing: Set(reminders.map(\.remindAt))
         ) { timeLabel($0, use24Hour: DueText.use24Hour) }
@@ -281,13 +511,13 @@ struct RemindersEditor: View {
                         ForEach(reminders) { reminder in
                             HStack {
                                 Image(systemName: "alarm").foregroundStyle(Palette.muted)
-                                Text(momentLabel(reminder.remindAt, zone: zone, today: today))
+                                Text(momentLabel(reminder.remindAt, zone: zone, format: format))
                                 Spacer()
-                                Button { Task { try? await model.container.notes.deleteReminder(reminder); await model.container.reminders.reschedule() } } label: {
+                                Button { remove(reminder) } label: {
                                     Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.onSurfaceVariant)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Remove the reminder for \(momentLabel(reminder.remindAt, zone: zone, today: today))")
+                                .accessibilityLabel("Remove the reminder for \(momentLabel(reminder.remindAt, zone: zone, format: format))")
                             }
                         }
                     }
@@ -298,7 +528,7 @@ struct RemindersEditor: View {
                             HStack {
                                 Text(choice.label).foregroundStyle(Palette.onSurface)
                                 Spacer()
-                                Text(momentLabel(choice.at, zone: zone, today: today)).foregroundStyle(Palette.onSurfaceVariant)
+                                Text(momentLabel(choice.at, zone: zone, format: format)).foregroundStyle(Palette.onSurfaceVariant)
                             }
                         }
                     }
@@ -327,7 +557,16 @@ struct RemindersEditor: View {
     private func add(_ millis: Int64) {
         Task {
             denied = !(await model.container.reminders.requestPermission())
+            if let onAdd { return onAdd(millis) }
             try? await model.container.notes.addReminder(taskId: task.id, at: millis)
+            await model.container.reminders.reschedule()
+        }
+    }
+
+    private func remove(_ reminder: ReminderEntity) {
+        if let onRemove { return onRemove(reminder) }
+        Task {
+            try? await model.container.notes.deleteReminder(reminder)
             await model.container.reminders.reschedule()
         }
     }
@@ -338,7 +577,6 @@ struct CommentList: View {
     let comments: [CommentEntity]
     let me: String?
     let zone: TimeZone
-    let today: LocalDate
     let canComment: Bool
     let onAdd: (String) -> Void
 
@@ -355,7 +593,7 @@ struct CommentList: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(linkified(comment.content)).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface).tint(Palette.primary)
-                        Text(momentLabel(instantToMillis(comment.createdAt), zone: zone, today: today) + (comment.updatedAt != comment.createdAt ? ", edited" : ""))
+                        Text(momentLabel(instantToMillis(comment.createdAt), zone: zone, format: model.datePrefs.format) + (comment.updatedAt != comment.createdAt ? ", edited" : ""))
                             .textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
                     }
                     Spacer()
@@ -470,7 +708,7 @@ struct ProjectCommentsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                CommentList(comments: comments, me: model.userId, zone: model.zone, today: model.today, canComment: true) { text in
+                CommentList(comments: comments, me: model.userId, zone: model.zone, canComment: true) { text in
                     Task { try? await model.container.notes.addComment(taskId: nil, projectId: projectId, content: text, userId: model.userId) }
                 }
                 .padding(16)

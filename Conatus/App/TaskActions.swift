@@ -130,15 +130,18 @@ struct TaskActions {
         }) ?? []
     }
 
-    /// Adds a task from quick add's text, saying where it went when that isn't the list on screen.
-    func quickAdd(_ text: String, projectId: String? = nil, sectionId: String? = nil, parentId: String? = nil, announce: Bool = true) {
+    /// Adds a task from quick add's text and what was tapped for it, saying where it went when that isn't the list on screen.
+    func quickAdd(
+        _ text: String, projectId: String? = nil, sectionId: String? = nil, parentId: String? = nil,
+        picks: QuickAddPicks = QuickAddPicks(), announce: Bool = true
+    ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
-            guard let task = try? await container.writes.quickAdd(trimmed, projectId: projectId, sectionId: sectionId, parentId: parentId) else { return }
+            guard let task = try? await container.writes.quickAdd(trimmed, projectId: projectId, sectionId: sectionId, parentId: parentId, picks: picks) else { return }
             if announce, projectId == nil, task.dueDate.flatMap(LocalDate.init(iso:)).map({ $0 > model.today }) ?? true {
                 let project = try? await db.read { try $0.projects.get(task.projectId) }
-                let place = task.dueDate.flatMap(LocalDate.init(iso:)).map { "for \(dueLabel($0, today: model.today))" } ?? "to \(project?.name ?? "the Inbox")"
+                let place = task.dueDate.flatMap(LocalDate.init(iso:)).map { "for \(dueLabel($0, today: model.today, format: model.datePrefs.format))" } ?? "to \(project?.name ?? "the Inbox")"
                 model.undo.show("Added “\(task.content)” \(place)", actionTitle: "Show") { model.link = .task(task.id) }
             }
             await container.reminders.reschedule()

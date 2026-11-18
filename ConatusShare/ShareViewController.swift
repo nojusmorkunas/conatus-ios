@@ -68,7 +68,9 @@ struct ShareView: View {
     private func load() async {
         // Without the database there's nothing to read against; adding then says it couldn't.
         let lookups = try? await SharedData.openDatabase().read { try RowLookups.fetch($0) }
-        context = QuickAddContext(projects: lookups?.projects.map(\.name) ?? [], labels: lookups?.labels.map(\.name) ?? [], today: store.today())
+        context = QuickAddContext(
+            projects: lookups?.projects.map(\.name) ?? [], labels: lookups?.labels.map(\.name) ?? [], today: store.today(), dateFormat: store.datePrefs.format
+        )
         var parts: [String] = []
         for item in extensionContext?.inputItems.compactMap({ $0 as? NSExtensionItem }) ?? [] {
             for provider in item.attachments ?? [] {

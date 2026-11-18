@@ -123,10 +123,10 @@ struct CompactLayout: View {
 
     /// The project on screen, else the Inbox (or what the task's text names).
     private var addTarget: QuickAddTarget {
-        if case let .project(id) = tab, let project = lookups?.project(id) {
-            return QuickAddTarget(projectId: id, into: project.name)
+        if case let .project(id) = tab, lookups?.project(id) != nil {
+            return QuickAddTarget(projectId: id)
         }
-        return QuickAddTarget(into: "Inbox")
+        return QuickAddTarget()
     }
 
     // MARK: Tabs
@@ -225,7 +225,7 @@ struct CompactLayout: View {
         case .today: tab = .today; path = NavigationPath()
         case .upcoming: tab = .upcoming; path = NavigationPath()
         case .search: path.append("search")
-        case .quickAdd: router.open(.quickAdd(QuickAddTarget(into: "Inbox")))
+        case .quickAdd: router.open(.quickAdd(QuickAddTarget()))
         }
     }
 }

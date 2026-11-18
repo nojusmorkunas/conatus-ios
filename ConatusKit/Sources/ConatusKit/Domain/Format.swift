@@ -9,21 +9,82 @@ private func symbols(_ locale: Locale) -> Calendar {
     return calendar
 }
 
-/// "Today", "Tomorrow", "Yesterday", a weekday in the coming week, or "24 Oct" (with the year if it isn't this one).
-public func dueLabel(_ date: LocalDate, today: LocalDate, locale: Locale = .current) -> String {
+/// The date formats an account can pick on the server.
+public let dateFormats = ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy", "dd.MM.yyyy"]
+
+/// The account's date format, one of [dateFormats], and its first day of the week.
+public struct DatePrefs: Equatable, Sendable {
+    public var format: String
+    public var weekStart: DayOfWeek
+
+    public init(format: String, weekStart: DayOfWeek) {
+        self.format = format
+        self.weekStart = weekStart
+    }
+
+    /// The account's [format] and [weekStart] (0 for Sunday), or the phone's own without a server.
+    public init(format: String?, weekStart: Int?, locale: Locale = .current, calendar: Calendar = .current) {
+        self.format = dateFormatFor(format, locale: locale)
+        if let weekStart {
+            self.weekStart = weekStartOf(weekStart)
+        } else {
+            // Calendar's 1 is Sunday.
+            let first = calendar.firstWeekday
+            self.weekStart = first == 1 ? .sunday : DayOfWeek(rawValue: first - 1) ?? .monday
+        }
+    }
+
+    public static let standard = DatePrefs(format: dateFormats[0], weekStart: .monday)
+}
+
+/// The account's [format] if this app knows it, else the one closest to the phone's own short date.
+public func dateFormatFor(_ format: String?, locale: Locale = .current) -> String {
+    if let format, dateFormats.contains(format) { return format }
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.dateStyle = .short
+    let pattern = formatter.dateFormat ?? ""
+    if pattern.hasPrefix("y") { return "yyyy-MM-dd" }
+    if pattern.hasPrefix("M") { return "MM/dd/yyyy" }
+    if pattern.contains(".") { return "dd.MM.yyyy" }
+    return "dd/MM/yyyy"
+}
+
+/// [date] in the account's [format]: "30.11.2026".
+public func formatDate(_ date: LocalDate, format: String) -> String {
+    func two(_ n: Int) -> String { n < 10 ? "0\(n)" : String(n) }
+    let year = String(repeating: "0", count: max(0, 4 - String(date.year).count)) + String(date.year)
+    return format
+        .replacingOccurrences(of: "yyyy", with: year)
+        .replacingOccurrences(of: "MM", with: two(date.month))
+        .replacingOccurrences(of: "dd", with: two(date.day))
+}
+
+/// "Today", "Tomorrow", a weekday in the coming week, or the date in [format].
+public func dueLabel(_ date: LocalDate, today: LocalDate, format: String, locale: Locale = .current) -> String {
     if date == today { return "Today" }
     if date == today.plusDays(1) { return "Tomorrow" }
+    if date > today && date < today.plusDays(7) { return symbols(locale).weekdaySymbols[date.weekday] }
+    return formatDate(date, format: format)
+}
+
+/// For days gone by, such as completions: "Today", "Yesterday", a weekday in the past week, or the date in [format].
+public func pastDateLabel(_ date: LocalDate, today: LocalDate, format: String, locale: Locale = .current) -> String {
+    if date == today { return "Today" }
     if date == today.minusDays(1) { return "Yesterday" }
-    let calendar = symbols(locale)
-    if date > today && date < today.plusDays(7) { return calendar.weekdaySymbols[date.weekday] }
-    let dayMonth = "\(date.day) \(calendar.shortMonthSymbols[date.month - 1])"
-    return date.year == today.year ? dayMonth : "\(dayMonth) \(date.year)"
+    if date < today && date > today.minusDays(7) { return symbols(locale).weekdaySymbols[date.weekday] }
+    return formatDate(date, format: format)
+}
+
+/// A deadline reads back from the past once it has gone by, and forward until then.
+public func deadlineLabel(_ date: LocalDate, today: LocalDate, format: String, locale: Locale = .current) -> String {
+    date < today ? pastDateLabel(date, today: today, format: format, locale: locale) : dueLabel(date, today: today, format: format, locale: locale)
 }
 
 /// A shorter date for Compact's right-hand column: weekdays abbreviated, otherwise as [dueLabel].
-public func shortDueLabel(_ date: LocalDate, today: LocalDate, locale: Locale = .current) -> String {
+public func shortDueLabel(_ date: LocalDate, today: LocalDate, format: String, locale: Locale = .current) -> String {
     if date > today.plusDays(1) && date < today.plusDays(7) { return symbols(locale).shortWeekdaySymbols[date.weekday] }
-    return dueLabel(date, today: today, locale: locale)
+    return dueLabel(date, today: today, format: format, locale: locale)
 }
 
 /// "HH:mm" from the server, shown in the phone's 12 or 24-hour format. Anything else shows as it is.

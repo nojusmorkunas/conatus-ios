@@ -25,6 +25,7 @@ struct ConatusApp: App {
             case let .ready(model):
                 RootView()
                     .environment(model)
+                    .environment(\.datePrefs, model.datePrefs)
                     .onOpenURL { url in
                         if let link = AppLink.parse(url: url) { model.link = link }
                     }
