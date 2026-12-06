@@ -215,6 +215,9 @@ import Testing
         let us = Locale(identifier: "en_US")
         #expect(timeLabel("19:00", use24Hour: true, locale: us) == "19:00")
         #expect(timeLabel("19:00", use24Hour: false, locale: us) == "7:00 PM")
+        #expect(timeLabel("09:30:00", use24Hour: true, locale: us) == "09:30")
+        #expect(timeLabel("19:05:45", use24Hour: false, locale: us) == "7:05 PM")
+        #expect(timeLabel("19:05:99", use24Hour: true, locale: us) == "19:05:99")
         #expect(timeLabel("not a time", use24Hour: true, locale: us) == "not a time")
         #expect(uses24HourClock(Locale(identifier: "en_GB")))
         #expect(!uses24HourClock(us))
@@ -261,5 +264,41 @@ import Testing
     @Test func refusesDatesOutsideJavasRange() {
         #expect(LocalDate(iso: "2026-07-14")!.addingDays(9_007_199_254_740_991) == nil)
         #expect(LocalDate(iso: "2026-07-14")!.addingMonths(Int.max) == nil)
+    }
+}
+
+@Suite struct ExtensionQueryTests {
+    @Test func widgetTodayStateBoundsRowsAndKeepsTotalCount() async throws {
+        let db = try ConatusDatabase.inMemory()
+        let today = LocalDate(iso: "2026-11-10")!
+        try await db.write { db in
+            try db.projects.upsert([ProjectEntity(id: "p1", name: "Inbox", isInbox: true, order: "a0")])
+            try db.tasks.upsert([
+                TaskEntity(id: "t1", projectId: "p1", content: "Overdue", dueDate: "2026-11-09", order: "a0"),
+                TaskEntity(id: "t2", projectId: "p1", content: "Today 1", dueDate: "2026-11-10", order: "a1"),
+                TaskEntity(id: "t3", projectId: "p1", content: "Today 2", dueDate: "2026-11-10", order: "a2"),
+                TaskEntity(id: "t4", projectId: "p1", content: "Today 3", dueDate: "2026-11-10", order: "a3"),
+                TaskEntity(id: "t5", projectId: "p1", content: "Tomorrow", dueDate: "2026-11-11", order: "a4"),
+            ])
+        }
+        let state = try await db.read { try WidgetTodayState.fetch($0, today: today, limit: 2) }
+        #expect(state.open == 4)
+        #expect(state.rows.map(\.id) == ["t1", "t2"])
+    }
+
+    @Test func quickAddLookupsExcludesArchivedAndDeletedProjects() async throws {
+        let db = try ConatusDatabase.inMemory()
+        try await db.write { db in
+            try db.projects.upsert([
+                ProjectEntity(id: "p1", name: "Inbox", isInbox: true, order: "a0"),
+                ProjectEntity(id: "p2", name: "Work", order: "a1"),
+                ProjectEntity(id: "p3", name: "Old", order: "a2", isArchived: true),
+                ProjectEntity(id: "p4", name: "Gone", order: "a3", deletedAt: "2026-11-01T00:00:00Z"),
+            ])
+            try db.labels.upsert([LabelEntity(id: "l1", name: "urgent", order: "a0")])
+        }
+        let lookups = try await db.read { try QuickAddLookups.fetch($0) }
+        #expect(lookups.projectNames == ["Inbox", "Work"])
+        #expect(lookups.labelNames == ["urgent"])
     }
 }

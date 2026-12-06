@@ -99,11 +99,18 @@ struct TodayList: View {
     var showDate = true
     var rule = false
 
+    private struct QueryKey: Equatable {
+        let today: LocalDate
+        let keptIds: [String]
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(\.rowStyle) private var style
     @State private var state: TodayState?
 
     var body: some View {
+        let kept = style == .compact ? model.keptToday : [:]
         ConatusList {
             if showDate {
                 Text(weekdayAndDate(model.today, format: model.datePrefs.format))
@@ -120,13 +127,13 @@ struct TodayList: View {
                 } else {
                     if !state.overdue.isEmpty {
                         Section {
-                            ForEach(state.overdue) { TaskListRow(row: $0, today: state.today) }
+                            ForEach(state.overdue) { TaskListRow(row: $0, today: state.today, keepCompleted: style == .compact) }
                         } header: {
                             SectionHeading(title: "Overdue", count: state.overdue.filter { !$0.done }.count, rule: rule).plainRow()
                         }
                     }
                     Section {
-                        ForEach(state.dueToday) { TaskListRow(row: $0, today: state.today) }
+                        ForEach(state.dueToday) { TaskListRow(row: $0, today: state.today, keepCompleted: style == .compact) }
                     } header: {
                         SectionHeading(title: "Today", count: state.dueToday.filter { !$0.done }.count, rule: rule).plainRow()
                     }
@@ -135,7 +142,11 @@ struct TodayList: View {
             Color.clear.frame(height: 16).plainRow()
         }
         .refreshable { await model.refresh() }
-        .observing(model.db, id: model.today, { [today = model.today] db in try TodayState.fetch(db, today: today) }) { state = $0 }
+        .observing(
+            model.db,
+            id: QueryKey(today: model.today, keptIds: Array(kept.keys).sorted()),
+            { [today = model.today, kept] db in try TodayState.fetch(db, today: today, kept: kept) }
+        ) { state = $0 }
     }
 
     /// False only while a newly connected phone waits for its first sync.

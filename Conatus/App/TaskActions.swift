@@ -14,11 +14,13 @@ struct TaskActions {
 
     private func task(_ id: String) async -> TaskEntity? { try? await db.read { try $0.tasks.get(id) } }
 
-    func complete(_ id: String) {
+    func complete(_ id: String, keep: Bool = false) {
         Task {
             guard let task = await task(id), !task.isCompleted else { return }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             guard let completion = try? await container.writes.complete(task) else { return }
+            let moved = completion.before.recurrence != nil && completion.cascaded.isEmpty && completion.before.dueDate != nil
+            if keep && !moved { model.keptToday[task.id] = task }
             completed(completion)
         }
     }
@@ -28,6 +30,7 @@ struct TaskActions {
         let title = completion.before.content
         let moved = completion.before.recurrence != nil && completion.cascaded.isEmpty && completion.before.dueDate != nil
         model.undo.show(moved ? "“\(title)” moved to its next date" : "Completed “\(title)”", actionTitle: "Undo") {
+            model.keptToday.removeValue(forKey: completion.before.id)
             Task {
                 try? await container.writes.undo(completion)
                 await container.reminders.reschedule()
@@ -36,6 +39,7 @@ struct TaskActions {
     }
 
     func reopen(_ id: String) {
+        model.keptToday.removeValue(forKey: id)
         Task {
             guard let task = await task(id) else { return }
             try? await container.writes.reopen(task)
@@ -141,7 +145,14 @@ struct TaskActions {
             guard let task = try? await container.writes.quickAdd(trimmed, projectId: projectId, sectionId: sectionId, parentId: parentId, picks: picks) else { return }
             if announce, projectId == nil, task.dueDate.flatMap(LocalDate.init(iso:)).map({ $0 > model.today }) ?? true {
                 let project = try? await db.read { try $0.projects.get(task.projectId) }
-                let place = task.dueDate.flatMap(LocalDate.init(iso:)).map { "for \(dueLabel($0, today: model.today, format: model.datePrefs.format))" } ?? "to \(project?.name ?? "the Inbox")"
+                let datePart = task.dueDate.flatMap(LocalDate.init(iso:)).map { "for \(dueLabel($0, today: model.today, format: model.datePrefs.format))" }
+                let projectPart = project.flatMap { $0.isInbox ? nil : "to \($0.name)" }
+                let place: String = switch (projectPart, datePart) {
+                case let (p?, d?): "\(p) \(d)"
+                case let (nil, d?): d
+                case let (p?, nil): p
+                case (nil, nil): "to \(project?.name ?? "the Inbox")"
+                }
                 model.undo.show("Added “\(task.content)” \(place)", actionTitle: "Show") { model.link = .task(task.id) }
             }
             await container.reminders.reschedule()

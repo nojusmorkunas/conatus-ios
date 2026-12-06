@@ -87,10 +87,12 @@ public func shortDueLabel(_ date: LocalDate, today: LocalDate, format: String, l
     return dueLabel(date, today: today, format: format, locale: locale)
 }
 
-/// "HH:mm" from the server, shown in the phone's 12 or 24-hour format. Anything else shows as it is.
+/// "HH:mm" (or "HH:mm:ss") from the server, shown in the phone's 12 or 24-hour format. Anything else shows as it is.
 public func timeLabel(_ value: String, use24Hour: Bool, locale: Locale = .current) -> String {
     let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-    guard parts.count == 2, parts[0].count == 2, parts[1].count == 2,
+    guard (parts.count == 2 || parts.count == 3),
+          parts[0].count == 2, parts[1].count == 2,
+          (parts.count == 2 || (parts[2].count == 2 && (0...59).contains(Int(parts[2]) ?? -1))),
           let hour = Int(parts[0]), let minute = Int(parts[1]), (0...23).contains(hour), (0...59).contains(minute) else { return value }
     let minutes = minute < 10 ? "0\(minute)" : String(minute)
     if use24Hour { return (hour < 10 ? "0\(hour)" : String(hour)) + ":" + minutes }

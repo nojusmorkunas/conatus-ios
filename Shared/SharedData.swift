@@ -6,6 +6,9 @@ import UserNotifications
 /// Group's container, or the app's own folders when the group isn't available (an unsigned build).
 nonisolated enum SharedData {
     static let appGroup = "group.com.useconatus.app"
+    static let didRequestLink = Notification.Name("ConatusSharedDidRequestLink")
+    private static let externalWriteKey = "external_write_gen"
+    private static let pendingLinkKey = "pending_open_link"
 
     static var folder: URL {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
@@ -15,6 +18,29 @@ nonisolated enum SharedData {
     static var defaults: UserDefaults { UserDefaults(suiteName: appGroup) ?? .standard }
 
     static var databaseURL: URL { folder.appendingPathComponent("conatus.sqlite") }
+
+    /// Records that an extension wrote to the shared database so the app refreshes its observations on foreground.
+    static func recordExternalWrite() {
+        let next = defaults.integer(forKey: externalWriteKey) + 1
+        defaults.set(next, forKey: externalWriteKey)
+    }
+
+    static var externalWriteGeneration: Int {
+        defaults.integer(forKey: externalWriteKey)
+    }
+
+    /// Hands a deep link from an App Intent (Control Center, Action button, Shortcuts) to the app.
+    static func requestOpenLink(_ link: AppLink) {
+        defaults.set(link.url.absoluteString, forKey: pendingLinkKey)
+        NotificationCenter.default.post(name: didRequestLink, object: nil, userInfo: ["link": link.url])
+    }
+
+    /// Reads and clears a pending link stored by an App Intent.
+    static func consumePendingLink() -> AppLink? {
+        guard let raw = defaults.string(forKey: pendingLinkKey) else { return nil }
+        defaults.removeObject(forKey: pendingLinkKey)
+        return URL(string: raw).flatMap(AppLink.parse(url:))
+    }
 
     /// Opens the shared database, applying any migrations. When it can't open, the caller stops and
     /// says so: the file is left as it is, so a later version that can open it finds everything.

@@ -40,9 +40,13 @@ final class AppModel {
     var link: AppLink? {
         didSet { if link != nil { linkArrived = true } }
     }
+    /// Tasks completed during this visit to Today in Compact, kept struck through until leaving the tab.
+    var keptToday: [String: TaskEntity] = [:]
     @ObservationIgnored private var linkArrived = false
     @ObservationIgnored private var startClaimed = false
     @ObservationIgnored private var activatedBefore = false
+    @ObservationIgnored private var lastExternalWriteGen = SharedData.externalWriteGeneration
+    @ObservationIgnored private var midnightTask: Task<Void, Never>?
 
     let undo = UndoCenter()
     let selection = TaskSelection()
@@ -71,8 +75,12 @@ final class AppModel {
             MainActor.assumeIsolated { self?.syncState = container.sync.state }
         })
         observers.append(center.addObserver(forName: UIApplication.significantTimeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.today = container.store.today() }
+            MainActor.assumeIsolated {
+                self?.today = container.store.today()
+                self?.scheduleMidnightRollover()
+            }
         })
+        scheduleMidnightRollover()
         tasks.append(Task { [weak self] in
             for await counts in container.db.values({ db in (try db.changes.count(), try db.tasks.unsentCount()) }) {
                 self?.pendingChanges = counts.0
@@ -103,8 +111,10 @@ final class AppModel {
         notificationsOn = store.notificationsOn
         emailReminders = store.emailReminders
         userId = store.userId
+        let previousZone = zone
         zone = store.zone
         boardProjects = store.boardProjects
+        if zone != previousZone { scheduleMidnightRollover() }
         if session.isSignedIn || {
             if case .signedOut = session { return true } else { return false }
         }() {
@@ -112,9 +122,31 @@ final class AppModel {
         }
     }
 
-    /// The app came to the front: the date may have moved on, and the server may have news.
+    /// Rolls [today] over at midnight in the account's time zone, even when it differs from the device's.
+    private func scheduleMidnightRollover() {
+        midnightTask?.cancel()
+        midnightTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let nextMidnight = self.today.plusDays(1).startOfDay(in: self.zone).addingTimeInterval(1)
+                let wait = max(1, nextMidnight.timeIntervalSinceNow)
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                self.today = self.container.store.today()
+            }
+        }
+    }
+
+    /// The app came to the front: the date may have moved on, an extension may have written, and the server may have news.
     func becameActive() {
         today = container.store.today()
+        scheduleMidnightRollover()
+        let gen = SharedData.externalWriteGeneration
+        if gen != lastExternalWriteGen {
+            lastExternalWriteGen = gen
+            NotificationCenter.default.post(name: ConatusDatabase.didChangeExternally, object: nil)
+        }
+        if let pending = SharedData.consumePendingLink() { link = pending }
         // At launch the layout's first sync is already on its way.
         if activatedBefore { container.scheduler.request(after: 0) }
         activatedBefore = true
@@ -148,6 +180,7 @@ final class AppModel {
 
     func setLayout(_ layout: AppLayout) {
         selection.clear()
+        keptToday = [:]
         container.store.setLayout(layout)
     }
 
@@ -163,13 +196,12 @@ final class AppModel {
         }
     }
 
-    func signOut() {
+    func signOut() async -> String? {
         selection.clear()
+        keptToday = [:]
         let hold = BackgroundWork.shared.begin()
-        Task {
-            await container.session.signOut()
-            hold.end()
-        }
+        defer { hold.end() }
+        return await container.session.signOut()
     }
 
     /// Quick add closed with a reminder in it: says why, then lets iOS ask.
@@ -186,17 +218,25 @@ final class AppModel {
 }
 
 extension ConatusDatabase {
-    /// Values of [fetch], now and whenever the tables it read change, on the main actor. Errors end the stream quietly.
+    /// Values of [fetch], now and whenever the tables it read change (including cross-process writes), on the main actor.
     func values<T: Sendable>(_ fetch: @escaping @Sendable (Database) throws -> T) -> AsyncStream<T> {
         let observation = observe(fetch)
         return AsyncStream { continuation in
-            let task = Task {
+            let watch = Task {
                 do {
                     for try await value in observation { continuation.yield(value) }
                 } catch {}
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            let external = Task {
+                for await _ in NotificationCenter.default.notifications(named: ConatusDatabase.didChangeExternally) {
+                    if let fresh = try? await self.read(fetch) { continuation.yield(fresh) }
+                }
+            }
+            continuation.onTermination = { _ in
+                watch.cancel()
+                external.cancel()
+            }
         }
     }
 }

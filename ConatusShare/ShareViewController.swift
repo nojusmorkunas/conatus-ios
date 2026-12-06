@@ -2,6 +2,7 @@ import ConatusKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WidgetKit
 
 /// Text or a link shared from another app becomes a task, read as quick add reads it.
 final class ShareViewController: UIViewController {
@@ -34,6 +35,10 @@ struct ShareView: View {
         context.flatMap { tooLong($0.preview(text).parsed.content, limit: MaxLength.title) }
     }
 
+    private var canAdd: Bool {
+        store.session != .noServer && context != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving && tooLongProblem == nil
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
@@ -56,7 +61,7 @@ struct ShareView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { finish() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add", action: add).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving || tooLongProblem != nil)
+                    Button("Add", action: add).disabled(!canAdd)
                 }
             }
         }
@@ -66,10 +71,11 @@ struct ShareView: View {
 
     /// The shared text, a link after it, and the account's projects and labels for reading it.
     private func load() async {
+        guard store.session != .noServer else { return }
         // Without the database there's nothing to read against; adding then says it couldn't.
-        let lookups = try? await SharedData.openDatabase().read { try RowLookups.fetch($0) }
+        let lookups = try? await SharedData.openDatabase().read { try QuickAddLookups.fetch($0) }
         context = QuickAddContext(
-            projects: lookups?.projects.map(\.name) ?? [], labels: lookups?.labels.map(\.name) ?? [], today: store.today(), dateFormat: store.datePrefs.format
+            projects: lookups?.projectNames ?? [], labels: lookups?.labelNames ?? [], today: store.today(), dateFormat: store.datePrefs.format
         )
         var parts: [String] = []
         for item in extensionContext?.inputItems.compactMap({ $0 as? NSExtensionItem }) ?? [] {
@@ -79,25 +85,27 @@ struct ShareView: View {
                     parts.append(url.absoluteString)
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
                           let string = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
-                    parts.insert(string, at: 0)
+                    parts.insert(String(string.prefix(4_000)), at: 0)
                 }
             }
-            if parts.isEmpty, let title = item.attributedContentText?.string { parts.append(title) }
+            if parts.isEmpty, let title = item.attributedContentText?.string { parts.append(String(title.prefix(4_000))) }
         }
-        text = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        text = String(parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
     }
 
     private func add() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !saving, tooLongProblem == nil else { return }
+        guard store.session != .noServer, !trimmed.isEmpty, !saving, tooLongProblem == nil else { return }
         saving = true
         Task {
             do {
                 let db = try SharedData.openDatabase()
-                if store.session == .local || store.session == .noServer {
+                if store.session == .local {
                     _ = try await db.write { try $0.inbox() }
                 }
                 try await SharedData.writes(db: db, store: store).quickAdd(trimmed)
+                SharedData.recordExternalWrite()
+                WidgetCenter.shared.reloadAllTimelines()
                 finish()
             } catch {
                 problem = "Couldn't add the task. Try again from the app."

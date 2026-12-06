@@ -484,7 +484,8 @@ struct RemindersEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var picking = false
-    @State private var at = Date().addingTimeInterval(3600)
+    @State private var pickedDate = LocalDate.today(in: .current, now: Date())
+    @State private var pickedTime = Date().addingTimeInterval(3600)
     @State private var denied = false
 
     var body: some View {
@@ -533,13 +534,24 @@ struct RemindersEditor: View {
                         }
                     }
                     if picking {
-                        DatePicker("When", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                        // Uses DayPicker so the calendar starts on the account's first day of the week, matching Android.
+                        DayPicker(initial: pickedDate) { pickedDate = $0 }
+                            .padding(.vertical, 4)
+                        DatePicker("Time", selection: $pickedTime, displayedComponents: .hourAndMinute)
+                        let combined = combinedReminderDate(zone: zone)
                         Button("Add this reminder") {
-                            add(Int64(at.timeIntervalSince1970 * 1000))
+                            add(Int64(combined.timeIntervalSince1970 * 1000))
                             picking = false
                         }
+                        .disabled(combined <= Date())
                     } else {
-                        Button("Pick a date and time") { picking = true }.foregroundStyle(Palette.onSurface)
+                        Button("Pick a date and time") {
+                            let initial = Date().addingTimeInterval(3600)
+                            pickedDate = LocalDate.today(in: zone, now: initial)
+                            pickedTime = initial
+                            picking = true
+                        }
+                        .foregroundStyle(Palette.onSurface)
                     }
                 }
             }
@@ -552,6 +564,20 @@ struct RemindersEditor: View {
         .task(id: scenePhase) {
             if scenePhase == .active { denied = await model.container.reminders.permissionStatus() == .denied }
         }
+    }
+
+    private func combinedReminderDate(zone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let hm = calendar.dateComponents([.hour, .minute], from: pickedTime)
+        var components = DateComponents()
+        components.year = pickedDate.year
+        components.month = pickedDate.month
+        components.day = pickedDate.day
+        components.hour = hm.hour
+        components.minute = hm.minute
+        components.second = 0
+        return calendar.date(from: components) ?? pickedTime
     }
 
     private func add(_ millis: Int64) {

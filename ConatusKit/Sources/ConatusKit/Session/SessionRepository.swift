@@ -64,7 +64,11 @@ public final class SessionRepository: Sendable {
             return "There's no Conatus server at that address."
         } catch let error as URLError {
             if let fallback, let host = url.host, await allowsPlainHttp(host: host) { return await connect(fallback, fallback: nil) }
-            return apiProblem(from: error).message
+            let message = apiProblem(from: error).message
+            if let host = url.host, await allowsPlainHttp(host: host) {
+                return "\(message) If this server is on your local network, check that Local Network access is enabled for Conatus in Settings → Privacy & Security."
+            }
+            return message
         } catch {
             return apiProblem(from: error).message
         }
@@ -102,35 +106,46 @@ public final class SessionRepository: Sendable {
     }
 
     /// Signing out yourself also revokes the token on the server. Waits for a sync that's running, after telling it to stop.
-    public func signOut() async {
+    /// Returns an error message if local data could not be cleared, leaving the session intact so another account can't see it.
+    @discardableResult
+    public func signOut() async -> String? {
         gate.cancelAll()
-        await gate.run { await self.finishSignOut(notice: nil) }
+        return await gate.run { await self.finishSignOut(notice: nil) }
     }
 
     /// The server ended the sign-in, or the phone lost it, which a sync finds out. [notice] says why.
     /// Only for code already inside the sync gate: waiting there would never end.
     public func signOutDuringSync(notice: String) async {
-        await finishSignOut(notice: notice)
+        _ = await finishSignOut(notice: notice)
     }
 
-    private func finishSignOut(notice: String?) async {
+    private func finishSignOut(notice: String?) async -> String? {
+        let token = store.token()
+        let currentApi = try? api()
+        // Clear local tables before revoking the server token, so if local cleanup fails the
+        // session remains intact and valid rather than leaving a dead token behind.
+        do {
+            try await db.clearAllTables()
+        } catch {
+            return "Couldn't clear this device's tasks while signing out. Try again."
+        }
         var revoked = notice != nil
-        if notice == nil, let token = store.token(), let api = try? api() {
-            // Before the revoke, so the server stops waking this phone even if the revoke doesn't get through.
-            await beforeSignOut(api)
+        if notice == nil, let token, let currentApi {
+            // Before the revoke, so the server stops waking this device even if the revoke doesn't get through.
+            await beforeSignOut(currentApi)
             // Offline, or on a server before 1.3.3, this fails and the token stays valid.
-            revoked = (try? await withTimeout(seconds: 5) { try await api.revokeDeviceToken(token) }) != nil
-        } else if store.token() == nil {
+            revoked = (try? await withTimeout(seconds: 5) { try await currentApi.revokeDeviceToken(token) }) != nil
+        } else if token == nil {
             revoked = true
         }
-        try? await db.clearAllTables()
         await afterSignOut()
-        store.signOut(notice: notice ?? (revoked ? nil : "The server didn't confirm the sign-out, so this iPhone stays listed under API tokens on the web until you revoke it there."))
+        store.signOut(notice: notice ?? (revoked ? nil : "The server didn't confirm the sign-out, so this device stays listed under API tokens on the web until you revoke it there."))
+        return nil
     }
 
     private func finishSignIn(_ token: String) async throws {
         let me = try await api().context(token: token).user
-        store.signIn(token: token, username: me.username, name: me.name, timezone: me.timezone)
+        try store.signIn(token: token, username: me.username, name: me.name, timezone: me.timezone)
         store.updateUser(me)
         await afterSignIn()
     }
@@ -144,6 +159,8 @@ public final class SessionRepository: Sendable {
         do {
             try await block()
             return nil
+        } catch is KeychainError {
+            return "Couldn't save your sign-in to the Keychain. Unlock this device and try again."
         } catch {
             let problem = apiProblem(from: error)
             if case let .unauthorized(message) = problem {

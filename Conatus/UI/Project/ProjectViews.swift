@@ -299,7 +299,7 @@ struct ListPage: View {
             if let section = naming.section {
                 try? await model.container.lists.renameSection(section, name: name)
             } else if let projectId {
-                try? await model.container.lists.createSection(projectId: projectId, name: name)
+                _ = try? await model.container.lists.createSection(projectId: projectId, name: name)
             }
         }
     }
@@ -602,7 +602,7 @@ struct ArchivedProjectsSheet: View {
         NavigationStack {
             List {
                 if projects.isEmpty {
-                    Text(model.session.isSignedIn ? "No projects archived on this iPhone. Projects archived elsewhere are on the web." : "No archived projects.")
+                    Text(model.session.isSignedIn ? "No projects archived on this device. Projects archived elsewhere are on the web." : "No archived projects.")
                         .textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
                 }
                 ForEach(projects) { project in

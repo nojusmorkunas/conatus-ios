@@ -56,7 +56,7 @@ nonisolated final class AppContainer: Sendable {
         dismiss.value = { ids in await reminders.dismiss(taskIds: ids) }
         let gate = SyncGate()
         let session = SessionRepository(
-            store: store, db: db, deviceName: UIDevice.current.name, apiFor: apiFor, gate: gate,
+            store: store, db: db, deviceName: Self.currentDeviceName(), apiFor: apiFor, gate: gate,
             afterSignOut: { reminders.clearAll() }
         )
         let endedHere: @Sendable (String) async -> Void = { reason in
@@ -67,8 +67,8 @@ nonisolated final class AppContainer: Sendable {
             db: db, outbox: outbox, store: store, api: api, gate: gate,
             dismissReminders: { ids in await reminders.dismiss(taskIds: ids) },
             afterSync: { await reminders.reschedule() },
-            onTokenLost: { await endedHere("This iPhone's sign-in was lost.") },
-            onRevoked: { await endedHere("This iPhone's sign-in was revoked on the server.") }
+            onTokenLost: { await endedHere("This device's sign-in was lost.") },
+            onRevoked: { await endedHere("This device's sign-in was revoked on the server.") }
         )
         scheduler.attach { await sync.sync() }
 
@@ -82,6 +82,13 @@ nonisolated final class AppContainer: Sendable {
         self.session = session
         self.sync = sync
         lists = ListWrites(db: db, connected: connected, requestSync: requestSync)
+    }
+
+    private static func currentDeviceName() -> String {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { UIDevice.current.name }
+        }
+        return "iOS Device"
     }
 
     var api: ConatusAPI? {

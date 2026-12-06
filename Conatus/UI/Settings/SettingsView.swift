@@ -10,8 +10,13 @@ struct SettingsView: View {
     @State private var syncing = false
     @State private var syncProblem: String?
     @State private var confirmingSignOut = false
+    @State private var signingOut = false
+    @State private var signOutProblem: String?
     @State private var emailProblem: String?
     @State private var notificationsDenied = false
+
+    private static let privacyPolicyURL = URL(string: "https://useconatus.com/privacy/ios/")!
+    private static let supportURL = URL(string: "https://github.com/nojusmorkunas/conatus-ios/issues")!
 
     var body: some View {
         NavigationStack {
@@ -28,12 +33,14 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .confirmationDialog("Sign out?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
-                Button("Sign out", role: .destructive) {
-                    dismiss()
-                    model.signOut()
-                }
+                Button("Sign out", role: .destructive) { performSignOut() }
             } message: {
-                Text("This removes your tasks from this iPhone and ends its sign-in on the server.")
+                Text(signOutMessage)
+            }
+            .alert("Couldn't sign out", isPresented: Binding(get: { signOutProblem != nil }, set: { if !$0 { signOutProblem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(signOutProblem ?? "")
             }
             // Read again on coming back, from iOS Settings for instance.
             .task(id: scenePhase) {
@@ -43,31 +50,74 @@ struct SettingsView: View {
         .tint(Palette.primary)
     }
 
+    private var signOutMessage: String {
+        let base = "This removes your tasks from this device and ends its sign-in on the server."
+        switch model.pendingChanges {
+        case 0: return base
+        case 1: return "1 change on this device hasn't reached the server yet and will be lost. \(base)"
+        case let count: return "\(count) changes on this device haven't reached the server yet and will be lost. \(base)"
+        }
+    }
+
+    private func performSignOut() {
+        guard !signingOut else { return }
+        signingOut = true
+        Task {
+            let problem = await model.signOut()
+            signingOut = false
+            if let problem {
+                signOutProblem = problem
+            } else {
+                dismiss()
+            }
+        }
+    }
+
     // MARK: Account
 
     @ViewBuilder private var account: some View {
         Section("Account") {
             switch model.session {
             case let .signedIn(server, username, name, _):
-                HStack(spacing: 14) {
-                    Text(String((name ?? username).prefix(1)).uppercased())
-                        .textStyle(.titleMedium)
-                        .frame(width: 44, height: 44)
-                        .background(Palette.surfaceContainerHighest, in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name ?? username).textStyle(.titleMedium)
-                        Text(serverHost(server)).textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(syncedText(at: context.date)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                NavigationLink {
+                    AccountDetailView(
+                        server: server, username: username, name: name,
+                        pendingChanges: model.pendingChanges, signingOut: signingOut,
+                        signOutMessage: signOutMessage,
+                        onSignOut: { performSignOut() }
+                    )
+                } label: {
+                    HStack(spacing: 14) {
+                        Text(String((name ?? username).prefix(1)).uppercased())
+                            .textStyle(.titleMedium)
+                            .frame(width: 44, height: 44)
+                            .background(Palette.surfaceContainerHighest, in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name ?? username).textStyle(.titleMedium)
+                            Text(serverHost(server)).textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                Text(syncedText(at: context.date)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+                Button(role: .destructive) {
+                    confirmingSignOut = true
+                } label: {
+                    HStack {
+                        Text(signingOut ? "Signing out…" : "Sign out")
+                        if signingOut {
+                            Spacer()
+                            ProgressView()
                         }
                     }
                 }
-                .padding(.vertical, 4)
-                .accessibilityElement(children: .combine)
-                Button("Sign out", role: .destructive) { confirmingSignOut = true }
+                .disabled(signingOut)
             default:
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("On this iPhone only").textStyle(.titleMedium)
+                    Text("On this device only").textStyle(.titleMedium)
                     Text("Connect your Conatus server to sync your tasks with the web app and your other devices.")
                         .textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
                 }
@@ -139,7 +189,7 @@ struct SettingsView: View {
             Toggle(isOn: Binding(get: { model.notificationsOn }, set: { model.setNotificationsOn($0) })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Notifications")
-                    Text(notificationsDenied ? "Off in iOS Settings, so reminders won't show" : model.notificationsOn ? "Reminders show on this iPhone" : "Off, so reminders won't show on this iPhone")
+                    Text(notificationsDenied ? "Off in iOS Settings, so reminders won't show" : model.notificationsOn ? "Reminders show on this device" : "Off, so reminders won't show on this device")
                         .textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
                 }
             }
@@ -201,9 +251,69 @@ struct SettingsView: View {
 
     @ViewBuilder private var about: some View {
         Section("About") {
-            LabeledContent("Conatus", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+            LabeledContent("Conatus", value: versionText)
             Text("Free software under the GPL-3.0 licence").foregroundStyle(Palette.onSurfaceVariant)
+            Link("Privacy policy", destination: Self.privacyPolicyURL)
+            Link("Support & issue tracker", destination: Self.supportURL)
             NavigationLink("Open-source licences") { LicensesView() }
+        }
+    }
+
+    private var versionText: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
+    }
+}
+
+/// Account details sub-page: name, username and full server URL, matching Android's Account page.
+private struct AccountDetailView: View {
+    let server: String
+    let username: String
+    let name: String?
+    let pendingChanges: Int
+    let signingOut: Bool
+    let signOutMessage: String
+    let onSignOut: () -> Void
+
+    @State private var confirmingSignOut = false
+
+    var body: some View {
+        Form {
+            Section {
+                if let name, !name.isEmpty { LabeledContent("Name", value: name) }
+                LabeledContent("Username", value: username)
+                LabeledContent("Server", value: server.hasSuffix("/") ? String(server.dropLast()) : server)
+            }
+            if pendingChanges > 0 {
+                Section {
+                    Text(pendingChanges == 1 ? "1 change on this device hasn't reached the server yet." : "\(pendingChanges) changes on this device haven't reached the server yet.")
+                        .foregroundStyle(Palette.onSurfaceVariant)
+                }
+            }
+            Section {
+                Button(role: .destructive) {
+                    confirmingSignOut = true
+                } label: {
+                    HStack {
+                        Text(signingOut ? "Signing out…" : "Sign out")
+                        if signingOut {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(signingOut)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Palette.background)
+        .navigationTitle("Account")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Sign out?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive, action: onSignOut)
+        } message: {
+            Text(signOutMessage)
         }
     }
 }
@@ -335,14 +445,14 @@ struct LicensesView: View {
     var body: some View {
         List {
             Section("Conatus for iOS") { Text("GPL-3.0. The source is at github.com/nojusmorkunas/conatus-ios.") }
-            Section("Hanken Grotesk") { Text(license("hanken-grotesk-OFL")).font(.footnote.monospaced()) }
-            Section("GRDB.swift") { Text("MIT License. Copyright (C) 2015-2025 Gwendal Roué.").font(.footnote) }
+            Section("Hanken Grotesk") { Text(license("hanken-grotesk-OFL", fallback: "SIL Open Font License 1.1")).font(.footnote.monospaced()) }
+            Section("GRDB.swift") { Text(license("grdb-MIT", fallback: "MIT License. Copyright (C) 2015-2025 Gwendal Roué.")).font(.footnote.monospaced()) }
         }
         .navigationTitle("Licences")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func license(_ name: String) -> String {
-        Bundle.main.url(forResource: name, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "SIL Open Font License 1.1"
+    private func license(_ name: String, fallback: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? fallback
     }
 }

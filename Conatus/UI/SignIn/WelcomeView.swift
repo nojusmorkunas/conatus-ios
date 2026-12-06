@@ -23,8 +23,11 @@ struct SignInFrame<Content: View>: View {
 
 /// The first screen: use the app on its own, or connect it to a server. Either can change later in Settings.
 struct WelcomeView: View {
+    var problem: String? = nil
     var onLocal: () -> Void
     var onConnect: () -> Void
+
+    private static let privacyPolicyURL = URL(string: "https://useconatus.com/privacy/ios/")!
 
     var body: some View {
         SignInFrame {
@@ -32,14 +35,24 @@ struct WelcomeView: View {
                 .textStyle(.headlineMedium)
                 .foregroundStyle(Palette.onSurface)
                 .accessibilityAddTraits(.isHeader)
-            Text("Keep your tasks on this iPhone, or connect your Conatus server to sync them with the web app and your other devices. You can connect a server later.")
+            Text("Keep your tasks on this device, or connect your Conatus server to sync them with the web app and your other devices. You can connect a server later.")
                 .textStyle(.bodyLarge)
                 .foregroundStyle(Palette.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Use on this iPhone", action: onLocal)
+            if let problem {
+                Text(problem)
+                    .textStyle(.bodyMedium)
+                    .foregroundStyle(Palette.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Use on this device", action: onLocal)
                 .buttonStyle(.conatusPrimary)
             Button("Connect a server", action: onConnect)
                 .buttonStyle(.conatusOutlined)
+            Link("Privacy policy", destination: Self.privacyPolicyURL)
+                .textStyle(.bodySmall)
+                .foregroundStyle(Palette.onSurfaceVariant)
+                .padding(.top, 4)
         }
     }
 }

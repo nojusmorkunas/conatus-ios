@@ -60,8 +60,8 @@ struct TaskDetailView: View {
                 } else if loaded {
                     leave()
                 } else {
-                    // A link to something this iPhone doesn't have.
-                    model.undo.show("This task isn't on this iPhone any more.")
+                    // A link to something this device doesn't have.
+                    model.undo.show("This task isn't on this device any more.")
                     dismiss()
                 }
                 return
@@ -379,13 +379,13 @@ struct ConflictNotice: View {
                 ForEach(theirs.keys, id: \.self) { field in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Self.fieldNames[field] ?? field).textStyle(.labelMedium).foregroundStyle(Palette.onSurfaceVariant)
-                        Text("This iPhone: \(fieldText(task, field))").textStyle(.bodyMedium)
+                        Text("This device: \(fieldText(task, field))").textStyle(.bodyMedium)
                         Text("Other device: \(fieldText(other, field))").textStyle(.bodyMedium)
                     }
                 }
             }
             HStack(spacing: 8) {
-                Button(conflict.deleted ? "Keep it" : "Keep this iPhone's") { TaskActions(model).keepMine(conflict) }.buttonStyle(.bordered)
+                Button(conflict.deleted ? "Keep it" : "Keep this device's") { TaskActions(model).keepMine(conflict) }.buttonStyle(.bordered)
                 Button(conflict.deleted ? "Delete it here too" : "Keep the other") { TaskActions(model).keepTheirs(conflict) }.buttonStyle(.bordered)
             }
             .tint(Palette.onSurface)

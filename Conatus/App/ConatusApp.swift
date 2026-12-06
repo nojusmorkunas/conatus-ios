@@ -108,17 +108,31 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
 /// Decides what the window shows: the welcome and sign-in screens, or the layout.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var localProblem: String?
 
     var body: some View {
         content
             .preferredColorScheme(model.appearance.theme.colorScheme)
             .tint(Palette.primary)
+            .onChange(of: model.appearance.theme, initial: true) { _, theme in
+                Self.applyInterfaceStyle(theme)
+            }
+            .onChange(of: model.session) { _, session in
+                if !session.isSignedIn && session != .local {
+                    model.showingSettings = false
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: QuickActions.didRequest)) { note in
                 if let url = note.userInfo?["link"] as? URL { model.link = AppLink.parse(url: url) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SharedData.didRequestLink)) { _ in
+                if let pending = SharedData.consumePendingLink() { model.link = pending }
             }
             .onAppear {
                 if let pending = QuickActions.pending {
                     QuickActions.pending = nil
+                    model.link = pending
+                } else if let pending = SharedData.consumePendingLink() {
                     model.link = pending
                 }
             }
@@ -142,7 +156,23 @@ struct RootView: View {
             if model.connecting {
                 ServerView(previous: nil) { model.connecting = false }
             } else {
-                WelcomeView(onLocal: { Task { try? await model.container.session.useLocally() } }, onConnect: { model.connecting = true })
+                WelcomeView(
+                    problem: localProblem,
+                    onLocal: {
+                        localProblem = nil
+                        Task {
+                            do {
+                                try await model.container.session.useLocally()
+                            } catch {
+                                localProblem = "Couldn't set up local storage on this device. Try again."
+                            }
+                        }
+                    },
+                    onConnect: {
+                        localProblem = nil
+                        model.connecting = true
+                    }
+                )
             }
         case .local:
             if model.connecting {
@@ -154,6 +184,20 @@ struct RootView: View {
             SignInView(serverURL: server, notice: notice)
         case .signedIn:
             MainView().modifier(UnsentAlert())
+        }
+    }
+
+    /// Ensures presented sheets (like Settings) update immediately when switching back to Match device.
+    private static func applyInterfaceStyle(_ theme: ThemeChoice) {
+        let style: UIUserInterfaceStyle = switch theme {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
         }
     }
 }
@@ -170,7 +214,7 @@ struct DatabaseProblemView: View {
                 .textStyle(.headlineMedium)
                 .foregroundStyle(Palette.onSurface)
                 .accessibilityAddTraits(.isHeader)
-            Text("They're still on this iPhone, unchanged, but this version of Conatus couldn't open them, so nothing syncs until it can. If trying again doesn't help, please report it with the details below.")
+            Text("They're still on this device, unchanged, but this version of Conatus couldn't open them, so nothing syncs until it can. If trying again doesn't help, please report it with the details below.")
                 .textStyle(.bodyLarge)
                 .foregroundStyle(Palette.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)

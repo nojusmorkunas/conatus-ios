@@ -3,11 +3,23 @@ import SwiftUI
 
 /// The sheets every layout shows, from its router.
 struct LayoutSheets: ViewModifier {
+    @Environment(AppModel.self) private var model
     @Bindable var router: Router
     var onOpenPage: (Page) -> Void = { _ in }
 
     func body(content: Content) -> some View {
-        content.sheet(item: $router.sheet, onDismiss: router.dismissed) { sheet in
+        content
+            .onChange(of: model.session) { _, session in
+                if !session.isSignedIn && session != .local {
+                    router.next = nil
+                    router.sheet = nil
+                }
+            }
+            .onDisappear {
+                router.next = nil
+                router.sheet = nil
+            }
+            .sheet(item: $router.sheet, onDismiss: router.dismissed) { sheet in
             Group {
                 switch sheet {
                 case let .task(id):

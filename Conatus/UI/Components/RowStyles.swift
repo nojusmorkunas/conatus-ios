@@ -129,29 +129,53 @@ struct WebRowView: View {
 /// and value that opens its editor, sub-tasks, and the actions.
 struct InlineTaskDetails: View {
     let taskId: String
+    var keepCompleted = false
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(InlineDetails.self) private var inline
     @State private var detail: TaskDetail?
     @State private var editor: TaskEditor?
+    @State private var addingSubtask = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let detail {
                 let row = detail.row
+                let task = detail.task
                 let today = model.today
+                let sections = detail.sections.filter { $0.projectId == task.projectId }
                 if !row.description.isEmpty {
                     Text(linkified(row.description)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant).tint(Palette.primary)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     field("Date", row.due.map { dueLabel($0, today: today, format: model.datePrefs.format) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)
                     field("Time", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) } ?? "No time", .time)
-                    field("Repeats", detail.task.recurrence.map(repeatLabel) ?? "Doesn't repeat", .repeats)
+                    field("Repeats", task.recurrence.map(repeatLabel) ?? "Doesn't repeat", .repeats)
                     field("Deadline", row.deadline.map { deadlineLabel($0, today: today, format: model.datePrefs.format) } ?? "No deadline", .deadline)
+                    Menu {
+                        ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
+                            Button(durationLabel(minutes)) { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(minutes))) }
+                        }
+                        Button("No duration") { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(nil))) }
+                    } label: {
+                        fieldRow("Duration", row.minutes.map(durationLabel) ?? "No duration")
+                    }
+                    .buttonStyle(.plain)
+                    Menu {
+                        Picker("Priority", selection: Binding(get: { row.priority }, set: { TaskActions(model).edit(taskId, TaskEdit(priority: $0)) })) {
+                            ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
+                        }
+                    } label: {
+                        fieldRow("Priority", "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
+                    }
+                    .buttonStyle(.plain)
                     field("Labels", row.labels.isEmpty ? "No labels" : row.labels.map(\.name).joined(separator: ", "), .labels)
                     field("Project", row.project?.name ?? "", .move)
-                    field("Reminders", detail.reminders.isEmpty ? "No reminders" : "\(detail.reminders.count)", .reminders)
+                    if !sections.isEmpty {
+                        field("Section", sections.first { $0.id == task.sectionId }?.name ?? "No section", .move)
+                    }
+                    field("Reminders", remindersSummary(detail.reminders, format: model.datePrefs.format) ?? "No reminders", .reminders)
                 }
                 ForEach(detail.subtasks) { sub in
                     HStack(spacing: 0) {
@@ -166,9 +190,13 @@ struct InlineTaskDetails: View {
                 }
                 HStack(spacing: 8) {
                     small(row.done ? "Reopen" : "Complete", symbol: row.done ? "arrow.uturn.backward" : "checkmark") {
-                        if row.done { TaskActions(model).reopen(taskId) } else { TaskActions(model).complete(taskId); inline.expanded = nil }
+                        if row.done { TaskActions(model).reopen(taskId) } else { TaskActions(model).complete(taskId, keep: keepCompleted); inline.expanded = nil }
                     }
                     small("Reschedule", symbol: "calendar") { router.open(.reschedule([taskId])) }
+                    small("Move", symbol: "folder") { editor = .move }
+                    if task.parentId == nil {
+                        small("Add sub-task", symbol: "plus") { addingSubtask = true }
+                    }
                     small("Details", symbol: "arrow.up.left.and.arrow.down.right") { router.open(.task(taskId)) }
                     small("Delete", symbol: "trash", tint: Palette.error) {
                         TaskActions(model).delete(taskId)
@@ -185,19 +213,28 @@ struct InlineTaskDetails: View {
         .sheet(item: $editor) { editor in
             if let detail { TaskEditorSheet(editor: editor, detail: detail) }
         }
+        .sheet(isPresented: $addingSubtask) {
+            if let task = detail?.task {
+                QuickAddSheet(target: QuickAddTarget(projectId: task.projectId, sectionId: task.sectionId, parentId: task.id))
+            }
+        }
     }
 
     private func field(_ label: String, _ value: String, color: Color? = nil, _ editor: TaskEditor) -> some View {
         Button { self.editor = editor } label: {
-            HStack {
-                Text(label).textStyle(.labelMedium).foregroundStyle(Palette.onSurfaceVariant).frame(width: 84, alignment: .leading)
-                Text(value).textStyle(.bodySmall).foregroundStyle(color ?? Palette.onSurface).lineLimit(1)
-                Spacer()
-            }
-            .frame(minHeight: 30)
-            .contentShape(Rectangle())
+            fieldRow(label, value, color: color)
         }
         .buttonStyle(.plain)
+    }
+
+    private func fieldRow(_ label: String, _ value: String, color: Color? = nil) -> some View {
+        HStack {
+            Text(label).textStyle(.labelMedium).foregroundStyle(Palette.onSurfaceVariant).frame(width: 84, alignment: .leading)
+            Text(value).textStyle(.bodySmall).foregroundStyle(color ?? Palette.onSurface).lineLimit(1)
+            Spacer()
+        }
+        .frame(minHeight: 30)
+        .contentShape(Rectangle())
     }
 
     private func small(_ title: String, symbol: String, tint: Color = Palette.onSurface, action: @escaping () -> Void) -> some View {

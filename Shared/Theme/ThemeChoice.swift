@@ -13,7 +13,7 @@ extension ThemeChoice {
 
     var title: String {
         switch self {
-        case .system: "Match phone"
+        case .system: "Match device"
         case .light: "Light"
         case .dark: "Dark"
         }

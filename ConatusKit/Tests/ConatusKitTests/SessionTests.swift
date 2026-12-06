@@ -42,7 +42,12 @@ private final class ScriptedSecret: SecretStore, @unchecked Sendable {
         }
     }
 
-    func set(_ value: String?) {}
+    func set(_ value: String?) throws {}
+}
+
+private final class FailingSecret: SecretStore, @unchecked Sendable {
+    func read() -> SecretRead { .missing }
+    func set(_ value: String?) throws { throw KeychainError(status: -25308) }
 }
 
 private func freshDefaults() -> UserDefaults {
@@ -88,6 +93,15 @@ private func freshDefaults() -> UserDefaults {
         #expect(lost.withLock { $0 } == 1)
         #expect(problem != nil)
     }
+    @Test func aFailedKeychainWriteDoesNotMarkTheSessionSignedIn() {
+        let store = SettingsStore(defaults: freshDefaults(), secret: FailingSecret())
+        store.setServer("https://example.com/")
+        #expect(throws: KeychainError.self) {
+            try store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
+        }
+        #expect(!store.session.isSignedIn)
+        #expect(store.token() == nil)
+    }
 }
 
 @Suite struct SignedOutNoticeTests {
@@ -128,7 +142,7 @@ private func freshDefaults() -> UserDefaults {
         let defaults = freshDefaults()
         let store = SettingsStore(defaults: defaults, secret: MemorySecret("tok"))
         store.setServer("https://example.com/")
-        store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
+        try store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
         let gate = SyncGate()
         let session = SessionRepository(store: store, db: db, deviceName: "Test", apiFor: { ConatusAPI(baseURL: $0, session: StubProtocol.session, token: { "tok" }) }, gate: gate)
         await gate.run { await session.signOutDuringSync(notice: "Gone.") }
@@ -139,7 +153,7 @@ private func freshDefaults() -> UserDefaults {
         let db = try ConatusDatabase.inMemory()
         let store = SettingsStore(defaults: freshDefaults(), secret: MemorySecret())
         store.setServer("https://example.com/")
-        store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
+        try store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
         let cleared = Box(0)
         let session = SessionRepository(
             store: store, db: db, deviceName: "Test", apiFor: { ConatusAPI(baseURL: $0, session: StubProtocol.session) },
@@ -147,8 +161,8 @@ private func freshDefaults() -> UserDefaults {
         )
         await session.signOutDuringSync(notice: "Gone.")
         #expect(cleared.withLock { $0 } == 1)
-        store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
-        await session.signOut()
+        try store.signIn(token: "tok", username: "admin", name: nil, timezone: "UTC")
+        #expect(await session.signOut() == nil)
         #expect(cleared.withLock { $0 } == 2)
     }
 }
@@ -200,6 +214,21 @@ private func freshDefaults() -> UserDefaults {
         }
         #expect(await session(store, db: db).chooseServer("192.168.1.20") == "There's no Conatus server at that address.")
         #expect(asked.withLock { $0 } == ["https"])
+    }
+
+    @Test func aKeychainFailureDuringSignInReturnsAUserFacingMessage() async throws {
+        let db = try ConatusDatabase.inMemory()
+        let store = SettingsStore(defaults: freshDefaults(), secret: FailingSecret())
+        store.setServer("https://example.com/")
+        StubProtocol.respond = { request in
+            if request.url?.path.hasSuffix("device-token") == true {
+                return (200, #"{"id":"t1","token":"tok"}"#)
+            }
+            return (200, #"{"today":"2026-01-01","user":{"id":"u1","username":"admin","name":"Admin","timezone":"UTC"}}"#)
+        }
+        let problem = await session(store, db: db).signInWithPassword(username: "admin", password: "secret")
+        #expect(problem == "Couldn't save your sign-in to the Keychain. Unlock this device and try again.")
+        #expect(!store.session.isSignedIn)
     }
 }
 

@@ -263,6 +263,33 @@ public func placement(in groups: [SectionGroup], taskId: String) -> Placement? {
 
 // MARK: Today and the views
 
+/// Lightweight project and label names for quick-add parsing in memory-constrained extensions.
+public struct QuickAddLookups: Sendable {
+    public var projectNames: [String]
+    public var labelNames: [String]
+
+    public static func fetch(_ db: Database) throws -> QuickAddLookups {
+        let projects = try db.projects.all().filter { !$0.isArchived && $0.deletedAt == nil }.map(\.name)
+        let labels = try db.labels.all().map(\.name)
+        return QuickAddLookups(projectNames: projects, labelNames: labels)
+    }
+}
+
+/// Bounded Today rows and total count for WidgetKit, avoiding queue/conflict/subtask/label queries.
+public struct WidgetTodayState: Sendable {
+    public var rows: [TaskRow]
+    public var open: Int
+
+    public static func fetch(_ db: Database, today: LocalDate, limit: Int) throws -> WidgetTodayState {
+        let groups = groupToday(try db.tasks.dueBy(today.iso), today: today)
+        let combined = groups.overdue + groups.today
+        let slice = Array(combined.prefix(max(0, limit)))
+        let empty = Queue(changes: [], conflicts: [])
+        let lookups = RowLookups(projects: [], labels: [], subtasks: [], queue: empty)
+        return WidgetTodayState(rows: slice.map(lookups.row), open: combined.count)
+    }
+}
+
 public struct TodayState: Sendable {
     public var today: LocalDate
     public var overdue: [TaskRow]

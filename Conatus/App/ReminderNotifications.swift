@@ -79,12 +79,17 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
         let now = nowMillis()
         let wanted: [(ReminderEntity, TaskEntity, String?)]
         if await notificationsAllowed(), store.notificationsOn, !store.pushCoversReminders {
-            wanted = (try? await db.read { db -> [(ReminderEntity, TaskEntity, String?)] in
-                try db.reminders.upcoming(limit: Self.limit + 20).filter { $0.remindAt > now }.prefix(Self.limit).compactMap { reminder in
-                    guard let task = try db.tasks.get(reminder.taskId) else { return nil }
-                    return (reminder, task, try db.projects.get(task.projectId).flatMap { $0.isInbox ? nil : $0.name })
+            do {
+                wanted = try await db.read { db -> [(ReminderEntity, TaskEntity, String?)] in
+                    try db.reminders.upcoming(limit: Self.limit + 20).filter { $0.remindAt > now }.prefix(Self.limit).compactMap { reminder in
+                        guard let task = try db.tasks.get(reminder.taskId) else { return nil }
+                        return (reminder, task, try db.projects.get(task.projectId).flatMap { $0.isInbox ? nil : $0.name })
+                    }
                 }
-            }) ?? []
+            } catch {
+                // Keep the existing pending notifications intact if reading the database fails.
+                return
+            }
         } else {
             wanted = []
         }
@@ -144,12 +149,16 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
         // Nothing can show yet. They stay unseen, so the web's bell still rings for them.
         guard !due.isEmpty, await notificationsAllowed() else { return }
         let delivered = Set(await center.deliveredNotifications().compactMap { $0.request.content.userInfo["reminderId"] as? String })
+        let canDeliverLocally = store.notificationsOn && !store.pushCoversReminders
         for reminder in due {
+            let alreadyShown = reminder.scheduledWithIOS || delivered.contains(reminder.id)
+            // When notifications are off (or handled by push), don't claim unscheduled reminders or mark them seen on the server.
+            guard alreadyShown || canDeliverLocally else { continue }
             guard (try? await db.write({ try $0.reminders.claim(reminder.id) })) == true else { continue }
             try? await notes.shown(reminder)
             // Scheduled ones went off by themselves, even if they've since left Notification Center;
             // the rest show now, unless it's long past.
-            if reminder.scheduledWithIOS || delivered.contains(reminder.id) || !store.notificationsOn || store.pushCoversReminders { continue }
+            if alreadyShown { continue }
             if now - reminder.remindAt > 24 * 3_600_000 { continue }
             guard let (task, project) = try? await db.read({ db -> (TaskEntity, String?)? in
                 guard let task = try db.tasks.get(reminder.taskId) else { return nil }

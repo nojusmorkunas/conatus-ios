@@ -52,6 +52,7 @@ struct CompactLayout: View {
         .onChange(of: model.link, initial: true) { _, link in follow(link) }
         .onChange(of: tab) {
             model.selection.clear()
+            model.keptToday = [:]
             inline.expanded = nil
         }
         .onChange(of: path) { model.selection.clear() }

@@ -152,7 +152,7 @@ public final class SyncRepository: Sendable {
         if Task.isCancelled { return nil }
         if store.tokenLost {
             await onTokenLost()
-            return .unauthorized("This iPhone's sign-in was lost.")
+            return .unauthorized("This device's sign-in was lost.")
         }
         // Without a server the phone is the only copy and there's nothing to do.
         guard store.token() != nil, let api = api() else { return nil }

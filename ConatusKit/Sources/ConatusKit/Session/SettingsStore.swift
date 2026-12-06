@@ -47,10 +47,16 @@ public enum Session: Equatable, Sendable {
     public var isSignedIn: Bool { if case .signedIn = self { true } else { false } }
 }
 
+/// A Keychain operation failed with a non-success OSStatus.
+public struct KeychainError: Error, Equatable, Sendable {
+    public let status: OSStatus
+    public init(status: OSStatus) { self.status = status }
+}
+
 /// Where a secret lives: the Keychain on the phone, memory in tests.
 public protocol SecretStore: Sendable {
     func read() -> SecretRead
-    func set(_ value: String?)
+    func set(_ value: String?) throws
 }
 
 /// What reading a secret found.
@@ -93,13 +99,26 @@ public struct KeychainSecret: SecretStore {
         }
     }
 
-    public func set(_ value: String?) {
-        SecItemDelete(query as CFDictionary)
-        guard let value else { return }
+    public func set(_ value: String?) throws {
+        guard let value else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
+            return
+        }
+        let data = Data(value.utf8)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
         var item = query
-        item[kSecValueData as String] = Data(value.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+        for (key, val) in attributes { item[key] = val }
+        let addStatus = SecItemAdd(item as CFDictionary, nil)
+        if addStatus == errSecDuplicateItem {
+            let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            guard updateStatus == errSecSuccess else { throw KeychainError(status: updateStatus) }
+        } else if addStatus != errSecSuccess {
+            throw KeychainError(status: addStatus)
+        }
     }
 }
 
@@ -110,7 +129,7 @@ public final class MemorySecret: SecretStore, @unchecked Sendable {
     public init(_ value: String? = nil) { self.value = value }
 
     public func read() -> SecretRead { lock.withLock { value.map(SecretRead.found) ?? .missing } }
-    public func set(_ value: String?) { lock.withLock { self.value = value } }
+    public func set(_ value: String?) throws { lock.withLock { self.value = value } }
 }
 
 /// Settings, the signed-in account and sync bookkeeping, as Android's SettingsStore. Everything but
@@ -241,8 +260,8 @@ public final class SettingsStore: @unchecked Sendable {
         }
     }
 
-    public func signIn(token: String, username: String, name: String?, timezone: String) {
-        secret.set(token)
+    public func signIn(token: String, username: String, name: String?, timezone: String) throws {
+        try secret.set(token)
         lock.withLock {
             cachedToken = token
             tokenLoaded = true
@@ -274,7 +293,7 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Forgets the account and its sync position. Layout, theme and the server address stay.
     public func signOut(notice: String? = nil) {
-        secret.set(nil)
+        try? secret.set(nil)
         lock.withLock {
             cachedToken = nil
             tokenLoaded = true

@@ -49,7 +49,7 @@ struct ServerView: View {
     var body: some View {
         SignInFrame {
             Text("Connect a server").textStyle(.headlineMedium).accessibilityAddTraits(.isHeader)
-            Text("The address of your Conatus server, as you open it in a browser.")
+            Text("The address of your Conatus server, as you open it in a browser. Remote servers use HTTPS; plain http is only allowed on your local network and sends traffic unencrypted there.")
                 .textStyle(.bodyLarge).foregroundStyle(Palette.onSurfaceVariant).fixedSize(horizontal: false, vertical: true)
             OutlinedField {
                 TextField("conatus.example.com", text: $address)
@@ -197,7 +197,7 @@ struct UnsentAlert: ViewModifier {
                     asking = false
                 }
             }
-            .alert("Add this iPhone's tasks?", isPresented: $asking) {
+            .alert("Add this device's tasks?", isPresented: $asking) {
             Button("Add them") {
                 uploading = true
                 Task {
@@ -220,7 +220,7 @@ struct UnsentAlert: ViewModifier {
             Button("Decide later", role: .cancel) {}
         } message: {
             if case let .signedIn(server, _, _, _) = model.session {
-                Text("The tasks, projects and labels on this iPhone aren't in your account on \(serverHost(server)). Add them to the account, or remove them from this iPhone.")
+                Text("The tasks, projects and labels on this device aren't in your account on \(serverHost(server)). Add them to the account, or remove them from this device.")
             }
         }
     }

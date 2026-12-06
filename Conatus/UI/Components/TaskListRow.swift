@@ -89,6 +89,8 @@ struct TaskListRow: View {
     var depth = 0
     /// In a project's list a top-level task can be dragged to another place.
     var draggable = false
+    /// In Compact's Today tab, completed rows stay in place, struck through, until leaving the tab.
+    var keepCompleted = false
 
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -99,7 +101,7 @@ struct TaskListRow: View {
         let actions = TaskActions(model)
         let selecting = model.selection.active
         let canDrag = draggable && !selecting
-        let toggle: (Bool) -> Void = { on in if on { actions.complete(row.id) } else { actions.reopen(row.id) } }
+        let toggle: (Bool) -> Void = { on in if on { actions.complete(row.id, keep: keepCompleted) } else { actions.reopen(row.id) } }
         content(toggle: toggle)
             .background(Palette.background)
             .onTapGesture {
@@ -113,7 +115,7 @@ struct TaskListRow: View {
             }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if !row.done && !selecting {
-                    Button { actions.complete(row.id) } label: { Label("Complete", systemImage: "checkmark") }
+                    Button { actions.complete(row.id, keep: keepCompleted) } label: { Label("Complete", systemImage: "checkmark") }
                         .tint(Palette.today)
                 }
             }
@@ -146,7 +148,7 @@ struct TaskListRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 CompactRowView(row: row, today: today, depth: depth, selected: selected, onToggle: toggle)
                 if inline?.expanded == row.id {
-                    InlineTaskDetails(taskId: row.id).transition(.opacity)
+                    InlineTaskDetails(taskId: row.id, keepCompleted: keepCompleted).transition(.opacity)
                 }
             }
         case .web:

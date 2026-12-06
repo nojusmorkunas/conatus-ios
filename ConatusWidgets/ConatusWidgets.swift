@@ -15,19 +15,28 @@ struct ConatusWidgets: WidgetBundle {
 
 /// What the widget shows: overdue tasks, then today's, as on Android's Glance widget.
 struct TodayEntry: TimelineEntry {
+    enum LoadState {
+        case ready
+        /// No choice made in the app yet (first launch): the widget says to open it.
+        case notStarted
+        /// The database couldn't be opened or read.
+        case unavailable
+    }
+
     let date: Date
     let today: LocalDate
     /// The account's date format, or the phone's own.
     var format = DatePrefs.standard.format
     let rows: [TaskRow]
     let open: Int
-    /// No choice made in the app yet (first launch): the widget says to open it.
-    let ready: Bool
+    let state: LoadState
 }
 
 struct TodayProvider: TimelineProvider {
+    nonisolated private static let maxRows = 9
+
     func placeholder(in context: Context) -> TodayEntry {
-        TodayEntry(date: Date(), today: LocalDate.today(), rows: [], open: 0, ready: true)
+        TodayEntry(date: Date(), today: LocalDate.today(), rows: [], open: 0, state: .ready)
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (TodayEntry) -> Void) {
@@ -46,13 +55,15 @@ struct TodayProvider: TimelineProvider {
     private func entry() async -> TodayEntry {
         let store = SharedData.store()
         let today = store.today()
-        // A database that won't open says to open the app, which explains, rather than "Nothing due today".
-        guard store.session != .noServer, let db = try? SharedData.openDatabase() else {
-            return TodayEntry(date: Date(), today: today, rows: [], open: 0, ready: false)
+        guard store.session != .noServer else {
+            return TodayEntry(date: Date(), today: today, rows: [], open: 0, state: .notStarted)
         }
-        let state = try? await db.read { try TodayState.fetch($0, today: today) }
-        let rows = (state?.overdue ?? []) + (state?.dueToday ?? [])
-        return TodayEntry(date: Date(), today: today, format: store.datePrefs.format, rows: rows, open: rows.count, ready: true)
+        // A database that won't open or read says so rather than showing "Nothing due today".
+        guard let db = try? SharedData.openDatabase(),
+              let snapshot = try? await db.read({ try WidgetTodayState.fetch($0, today: today, limit: Self.maxRows) }) else {
+            return TodayEntry(date: Date(), today: today, rows: [], open: 0, state: .unavailable)
+        }
+        return TodayEntry(date: Date(), today: today, format: store.datePrefs.format, rows: snapshot.rows, open: snapshot.open, state: .ready)
     }
 }
 
@@ -96,23 +107,31 @@ struct TodayWidgetView: View {
                 .accessibilityLabel("Add task")
             }
             .padding(.bottom, 6)
-            if !entry.ready {
+            switch entry.state {
+            case .notStarted:
                 Spacer()
                 Text("Open Conatus to get started.").font(.conatus(.bodySmall)).foregroundStyle(Palette.onSurfaceVariant)
                 Spacer()
-            } else if entry.rows.isEmpty {
+            case .unavailable:
                 Spacer()
-                Text("Nothing due today.").font(.conatus(.bodySmall)).foregroundStyle(Palette.onSurfaceVariant)
+                Text("Couldn't load tasks. Open Conatus to check.").font(.conatus(.bodySmall)).foregroundStyle(Palette.onSurfaceVariant)
                 Spacer()
-            } else {
-                VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
-                    ForEach(entry.rows.prefix(limit)) { row in
-                        WidgetRow(row: row, today: entry.today, format: entry.format, compact: family == .systemSmall)
+            case .ready:
+                if entry.rows.isEmpty {
+                    Spacer()
+                    Text("Nothing due today.").font(.conatus(.bodySmall)).foregroundStyle(Palette.onSurfaceVariant)
+                    Spacer()
+                } else {
+                    let visible = Array(entry.rows.prefix(limit))
+                    VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
+                        ForEach(visible) { row in
+                            WidgetRow(row: row, today: entry.today, format: entry.format, compact: family == .systemSmall)
+                        }
                     }
-                }
-                Spacer(minLength: 0)
-                if family == .systemLarge, entry.rows.count > limit {
-                    Text("\(entry.rows.count - limit) more").font(.conatus(.labelSmall)).foregroundStyle(Palette.onSurfaceVariant)
+                    Spacer(minLength: 0)
+                    if family != .systemSmall, entry.open > visible.count {
+                        Text("\(entry.open - visible.count) more").font(.conatus(.labelSmall)).foregroundStyle(Palette.onSurfaceVariant)
+                    }
                 }
             }
         }

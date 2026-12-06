@@ -36,6 +36,7 @@ targets:
       - path: Shared
     dependencies:
       - package: ConatusKit
+      - sdk: AppIntents.framework
       - target: ConatusWidgets
       - target: ConatusShare
     entitlements:
@@ -102,6 +103,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: ConatusKit
+      - sdk: AppIntents.framework
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
     entitlements:

@@ -7,6 +7,10 @@ import GRDB
 
 /// Where everything lives. Opens in the App Group container so the widget and extensions read the same data.
 public final class ConatusDatabase: Sendable {
+    /// Posted inside the app when another process (widget or share extension) wrote to the database,
+    /// so active ValueObservations refresh immediately.
+    public static let didChangeExternally = Notification.Name("ConatusDatabaseDidChangeExternally")
+
     public let writer: any DatabaseWriter
 
     private init(writer: any DatabaseWriter) throws {
