@@ -59,9 +59,9 @@ A debug build also takes two launch arguments, for checking screens from the com
 
 ## Conventions
 
-- The app follows [Conatus for Android](https://github.com/nojusmorkunas/conatus-android) closely. Its logic is ported file by file, so a fix in one app maps onto the other. When the two disagree, check which one matches the server.
-- Changes are written to the database on the phone first and sent to the server from a queue. Screens never wait for the network, and sync stays silent unless a change needs a decision.
-- The quick-add parser, repeats, ordering keys and calendar are ports of the server's TypeScript. Their tests mirror the server's own cases; keep them in step.
+- Keep behaviour in step with [Conatus for Android](https://github.com/nojusmorkunas/conatus-android) and the server. When the two mobile apps disagree, check which one matches the server.
+- Changes are written to the database on the device first and sent to the server from a queue. Screens never wait for the network, and sync stays silent unless a change needs a decision.
+- The quick-add parser, repeats, ordering keys and calendar match the server's TypeScript implementation. Their tests mirror the server's own cases; keep them in step.
 - The layouts share everything except navigation, the task row and how details and quick add open. A change to anything else should look and work the same in all of them. The row style comes from the `rowStyle` environment value, and each layout's `Router` decides how a task opens.
 - The app, the widget and the share extension open the same database in the App Group's container. The widget and the extension only write; the app sends what they queued on its next sync.
 - The app target runs on the main actor by default. Code that UIKit or SwiftUI may call from another thread, such as colour providers and shape paths, is marked `nonisolated`.
