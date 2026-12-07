@@ -5,9 +5,9 @@ set -euo pipefail
 # validates the packaged privacy manifests and metadata, and optionally exports/uploads it.
 #
 # Usage:
-#   CONATUS_TEAM_ID=WXF8A9Y8TS CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh
-#   CONATUS_TEAM_ID=WXF8A9Y8TS CONATUS_BUILD_NUMBER=2 ./scripts/archive-testflight.sh --export
-#   CONATUS_TEAM_ID=WXF8A9Y8TS CONATUS_BUILD_NUMBER=2 ./scripts/archive-testflight.sh --upload
+#   CONATUS_TEAM_ID=<YOUR_TEAM_ID> CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh
+#   CONATUS_TEAM_ID=<YOUR_TEAM_ID> CONATUS_BUILD_NUMBER=2 ./scripts/archive-testflight.sh --export
+#   CONATUS_TEAM_ID=<YOUR_TEAM_ID> CONATUS_BUILD_NUMBER=2 ./scripts/archive-testflight.sh --upload
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -18,7 +18,7 @@ MARKETING_VERSION_OVERRIDE="${CONATUS_MARKETING_VERSION:-}"
 ACTION="${1:-archive}"
 
 if [[ -z "$TEAM_ID" ]]; then
-  echo "error: set CONATUS_TEAM_ID to your Apple Developer Team ID (e.g. CONATUS_TEAM_ID=WXF8A9Y8TS)" >&2
+  echo "error: set CONATUS_TEAM_ID to your Apple Developer Team ID (e.g. CONATUS_TEAM_ID=ABC123DEF4)" >&2
   exit 1
 fi
 

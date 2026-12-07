@@ -27,7 +27,7 @@ xcodebuild -project Conatus.xcodeproj -scheme Conatus -destination 'platform=iOS
 
 ## A server to sync with
 
-The app works without a server: choose "Use on this iPhone" on the welcome screen. To work on syncing, run a Conatus server from [its repository](https://github.com/nojusmorkunas/conatus):
+The app works without a server: choose "Use on this device" on the welcome screen. To work on syncing, run a Conatus server from [its repository](https://github.com/nojusmorkunas/conatus):
 
 ```bash
 npm run dev:local

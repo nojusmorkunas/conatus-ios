@@ -11,7 +11,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
 </p>
 
-Conatus for iOS is the iPhone app for [Conatus](https://github.com/nojusmorkunas/conatus), the self-hosted task manager. It's a port of [Conatus for Android](https://github.com/nojusmorkunas/conatus-android) and works the same way. Your tasks live on the phone and sync with your server in the background, so the app works offline and sends your changes once it has a connection. It also works without a server, as a task list that stays on the phone. It's free software under the GPL.
+Conatus for iOS is the iPhone and iPad app for [Conatus](https://github.com/nojusmorkunas/conatus), the self-hosted task manager. It's a port of [Conatus for Android](https://github.com/nojusmorkunas/conatus-android) and works the same way. Your tasks live on your device and sync with your server in the background, so the app works offline and sends your changes once it has a connection. It also works without a server, as a task list that stays on the device. It's free software under the GPL.
 
 - **Three layouts** to choose from in Settings. Comfortable has big rows, swipe actions and tabs at the bottom, for one hand. Compact fits a task on each line and puts every list in a tab. Web has a sidebar like the web app's, which becomes a real sidebar on iPad.
 - **Views:** Today, Upcoming with a month calendar, projects with sections, sub-tasks and a board view, labels, search, Completed and Trash.
@@ -29,6 +29,15 @@ Conatus for iOS is the iPhone app for [Conatus](https://github.com/nojusmorkunas
 - iOS 18.0 or newer.
 - To sync, a Conatus server running 1.3.2 or newer. 1.3.3 also revokes the iPhone's sign-in when you sign out of the app.
 - The server needs HTTPS, unless it's on your own network. Plain http only works for a server on the local network, so a token never crosses the internet unencrypted.
+
+## Install
+
+Conatus for iOS is currently in a public beta on TestFlight (not on the App Store yet).
+
+1. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) from the App Store.
+2. Open the [Conatus TestFlight invite](https://testflight.apple.com/join/QKmVunAH) on your iPhone or iPad and tap **Accept**, then **Install**.
+
+See [useconatus.com/ios-beta](https://useconatus.com/ios-beta/) for more details, and [useconatus.com/privacy/ios](https://useconatus.com/privacy/ios/) for the privacy policy. To build the app yourself, see [Build](#build).
 
 ## Build
 

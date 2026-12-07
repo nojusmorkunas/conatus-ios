@@ -6,7 +6,7 @@ This guide covers everything needed to ship **Conatus for iOS** to both **Privat
 
 ### Bundle IDs & App Group (Apple Developer Portal)
 
-Register all three bundle identifiers under your Apple Developer Team (`WXF8A9Y8TS`) and enable the shared App Group on each:
+Register all three bundle identifiers under your Apple Developer Team and enable the shared App Group on each:
 
 | Target | Bundle ID | Capabilities |
 |---|---|---|
@@ -43,7 +43,7 @@ Both WelcomeView and Settings → About link to `https://useconatus.com/privacy/
 Run the archive script from a Mac signed into your Apple Developer account in Xcode:
 
 ```bash
-CONATUS_TEAM_ID=WXF8A9Y8TS CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh
+CONATUS_TEAM_ID=<YOUR_TEAM_ID> CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh
 ```
 
 Increment `CONATUS_BUILD_NUMBER` for every upload of the same marketing version (`0.1.0`).
@@ -56,7 +56,7 @@ To upload via Xcode Organizer:
 Or upload directly from the CLI (requires Xcode automatic signing / App Store Connect session):
 
 ```bash
-CONATUS_TEAM_ID=WXF8A9Y8TS CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh --upload
+CONATUS_TEAM_ID=<YOUR_TEAM_ID> CONATUS_BUILD_NUMBER=1 ./scripts/archive-testflight.sh --upload
 ```
 
 ---
