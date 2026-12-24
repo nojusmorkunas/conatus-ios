@@ -26,10 +26,17 @@ public struct ProjectEntity: Hashable, Sendable, Identifiable {
     public var deletedAt: String?
     /// One of the web's icon names ("home", "work"); none or one the phone doesn't know shows a folder.
     public var icon: String?
+    /// What the user may do in it, as the server names it. Nil from servers before roles and on the phone's own projects.
+    public var role: String?
+
+    public var access: Role { Role(role, shared: shared) }
+
+    /// Whether it's in the lists: not archived and not in Trash.
+    public var isOpen: Bool { !isArchived && deletedAt == nil }
 
     public init(
         id: String, parentId: String? = nil, name: String, color: String = "gray", isFavorite: Bool = false, isInbox: Bool = false,
-        order: String = "", shared: Bool = false, isArchived: Bool = false, deletedAt: String? = nil, icon: String? = nil
+        order: String = "", shared: Bool = false, isArchived: Bool = false, deletedAt: String? = nil, icon: String? = nil, role: String? = nil
     ) {
         self.id = id
         self.parentId = parentId
@@ -42,6 +49,7 @@ public struct ProjectEntity: Hashable, Sendable, Identifiable {
         self.isArchived = isArchived
         self.deletedAt = deletedAt
         self.icon = icon
+        self.role = role
     }
 
     public func with(_ change: (inout ProjectEntity) -> Void) -> ProjectEntity {
@@ -95,9 +103,32 @@ public struct LabelEntity: Hashable, Sendable, Identifiable {
     }
 }
 
-/// What a queued change names: a task, or a project, section, label, comment or reminder.
+/// A saved filter: a [query] over the open tasks, in the language of Domain/Filter.swift.
+public struct FilterEntity: Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var query: String
+    public var isFavorite: Bool
+    public var order: String
+
+    public init(id: String, name: String, query: String, isFavorite: Bool = false, order: String = "") {
+        self.id = id
+        self.name = name
+        self.query = query
+        self.isFavorite = isFavorite
+        self.order = order
+    }
+
+    public func with(_ change: (inout FilterEntity) -> Void) -> FilterEntity {
+        var copy = self
+        change(&copy)
+        return copy
+    }
+}
+
+/// What a queued change names: a task, or a project, section, label, comment, reminder or filter.
 public enum ChangeTarget: String, Sendable, CaseIterable {
-    case task = "Task", project = "Project", section = "Section", label = "Label", comment = "Comment", reminder = "Reminder"
+    case task = "Task", project = "Project", section = "Section", label = "Label", comment = "Comment", reminder = "Reminder", filter = "Filter"
 }
 
 /// [place] moves a task among its siblings: {sectionId, parentId, afterId}, as drag and drop does on the web.
@@ -125,12 +156,14 @@ public struct PendingChange: Hashable, Sendable, Identifiable {
     public var createdAt: Int64
     public var base: String?
     public var target: ChangeTarget
+    /// A repeating task's completion that may have reached the server: taking it back now takes a change of its own.
+    public var attempted: Bool
 
     public var id: Int64 { seq }
 
     public init(
         seq: Int64 = 0, taskId: String, kind: ChangeKind, body: String, summary: String, idempotencyKey: String? = nil,
-        failure: String? = nil, createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000), base: String? = nil, target: ChangeTarget = .task
+        failure: String? = nil, createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000), base: String? = nil, target: ChangeTarget = .task, attempted: Bool = false
     ) {
         self.seq = seq
         self.taskId = taskId
@@ -142,6 +175,7 @@ public struct PendingChange: Hashable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.base = base
         self.target = target
+        self.attempted = attempted
     }
 
     public func with(_ change: (inout PendingChange) -> Void) -> PendingChange {
@@ -191,7 +225,8 @@ public struct CommentEntity: Hashable, Sendable, Identifiable {
     }
 }
 
-/// A reminder for a task at [remindAt], in epoch milliseconds. [notified] is this phone's own: it has shown it.
+/// A reminder for a task at [remindAt], in epoch milliseconds. One with [offsetMinutes] keeps that
+/// distance to the task's date and moves with it. [notified] is this phone's own: it has shown it.
 public struct ReminderEntity: Hashable, Sendable, Identifiable {
     public var id: String
     public var taskId: String
@@ -199,13 +234,15 @@ public struct ReminderEntity: Hashable, Sendable, Identifiable {
     public var notified: Bool
     /// The time iOS was last asked to show this reminder at, or nil if it never was.
     public var scheduledFor: Int64?
+    public var offsetMinutes: Int?
 
-    public init(id: String, taskId: String, remindAt: Int64, notified: Bool = false, scheduledFor: Int64? = nil) {
+    public init(id: String, taskId: String, remindAt: Int64, notified: Bool = false, scheduledFor: Int64? = nil, offsetMinutes: Int? = nil) {
         self.id = id
         self.taskId = taskId
         self.remindAt = remindAt
         self.notified = notified
         self.scheduledFor = scheduledFor
+        self.offsetMinutes = offsetMinutes
     }
 
     /// True when iOS was asked to show this reminder at its current time, so iOS rings it, with

@@ -10,7 +10,7 @@ private func symbols(_ locale: Locale) -> Calendar {
 }
 
 /// The date formats an account can pick on the server.
-public let dateFormats = ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy", "dd.MM.yyyy"]
+public let dateFormats = ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy", "dd.MM.yyyy", "dd MMM yyyy"]
 
 /// The account's date format, one of [dateFormats], and its first day of the week.
 public struct DatePrefs: Equatable, Sendable {
@@ -50,14 +50,17 @@ public func dateFormatFor(_ format: String?, locale: Locale = .current) -> Strin
     return "dd/MM/yyyy"
 }
 
-/// [date] in the account's [format]: "30.11.2026".
+private let shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// [date] in the account's [format]: "30.11.2026". The one with a month's name has it in English, as the server does.
 public func formatDate(_ date: LocalDate, format: String) -> String {
     func two(_ n: Int) -> String { n < 10 ? "0\(n)" : String(n) }
     let year = String(repeating: "0", count: max(0, 4 - String(date.year).count)) + String(date.year)
     return format
         .replacingOccurrences(of: "yyyy", with: year)
-        .replacingOccurrences(of: "MM", with: two(date.month))
         .replacingOccurrences(of: "dd", with: two(date.day))
+        .replacingOccurrences(of: "MMM", with: shortMonths[date.month - 1])
+        .replacingOccurrences(of: "MM", with: two(date.month))
 }
 
 /// "Today", "Tomorrow", a weekday in the coming week, or the date in [format].

@@ -34,6 +34,7 @@ nonisolated final class AppContainer: Sendable {
     let lists: ListWrites
     let notes: NoteWrites
     let reminders: ReminderNotifications
+    let attachments: Attachments
 
     private init(db: ConatusDatabase) {
         let store = SettingsStore(defaults: SharedData.defaults, secret: KeychainSecret())
@@ -42,22 +43,28 @@ nonisolated final class AppContainer: Sendable {
         let scheduler = SyncScheduler(store: store)
         let connected: @Sendable () -> Bool = { store.connected }
         let requestSync: @Sendable () -> Void = { scheduler.request() }
-        let notes = NoteWrites(db: db, connected: connected, requestSync: requestSync)
+        let zone: @Sendable () -> TimeZone = { zoneOf(store.timezone) }
+        let notes = NoteWrites(db: db, connected: connected, requestSync: requestSync, zone: zone)
         // The notifications need the writes to complete tasks, and the writes need them to clear what a change made stale.
         let dismiss = MutexBox<(@Sendable ([String]) async -> Void)?>(nil)
         let writes = TaskWrites(
             db: db, connected: connected, today: { store.today() }, requestSync: requestSync, dateFormat: { store.datePrefs.format },
             dismissReminders: { ids in await dismiss.value?(ids) },
-            // Reminders go by the phone's clock, whatever the account's time zone.
-            remind: { task, at in try await notes.addReminder(taskId: task.id, at: at) }
+            // Reminders at a time go by the phone's clock, those before the date by the account's time zone.
+            zone: zone, remind: { task, pick in try await notes.addReminder(taskId: task.id, pick) }
         )
         let outbox = Outbox(db: db)
         let reminders = ReminderNotifications(db: db, store: store, notes: notes, writes: writes)
         dismiss.value = { ids in await reminders.dismiss(taskIds: ids) }
         let gate = SyncGate()
+        // Opened files are only copies of the server's, so they go where iOS may clear them.
+        let attachments = Attachments(folder: URL.cachesDirectory.appending(path: "attachments"), api: api)
         let session = SessionRepository(
             store: store, db: db, deviceName: Self.currentDeviceName(), apiFor: apiFor, gate: gate,
-            afterSignOut: { reminders.clearAll() }
+            afterSignOut: {
+                reminders.clearAll()
+                attachments.clear()
+            }
         )
         let endedHere: @Sendable (String) async -> Void = { reason in
             let unsent = (try? await db.read { try $0.changes.count() }) ?? 0
@@ -79,6 +86,7 @@ nonisolated final class AppContainer: Sendable {
         self.writes = writes
         self.outbox = outbox
         self.reminders = reminders
+        self.attachments = attachments
         self.session = session
         self.sync = sync
         lists = ListWrites(db: db, connected: connected, requestSync: requestSync)

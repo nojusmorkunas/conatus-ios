@@ -33,6 +33,7 @@ enum DueText {
         if let due = row.due { out += ", due \(dueLabel(due, today: today, format: format))" }
         if let time = row.time { out += " at \(timeLabel(time, use24Hour: use24Hour))" }
         if row.recurring { out += ", repeats" }
+        if !row.blockedBy.isEmpty { out += ", blocked by \(row.blockedBy.joined(separator: ", "))" }
         if let project = row.project, !project.isInbox { out += ", in \(project.name)" }
         if !row.labels.isEmpty { out += ", labels \(row.labels.map(\.name).joined(separator: ", "))" }
         switch row.sync {
@@ -44,7 +45,7 @@ enum DueText {
     }
 }
 
-/// The web's task details line: sub-tasks, date, deadline, duration, comments and labels, each a
+/// The web's task details line: sub-tasks, date, what it waits for, deadline, duration, comments and labels, each a
 /// small icon and text-xs, 8pt apart. [showProject] adds the project at the end.
 struct TaskMeta: View {
     let row: TaskRow
@@ -54,7 +55,7 @@ struct TaskMeta: View {
 
     var body: some View {
         let project = row.project.flatMap { showProject && !$0.isInbox ? $0 : nil }
-        let any = row.sync != .synced || row.subtasksTotal > 0 || row.due != nil || row.deadline != nil || row.minutes != nil ||
+        let any = row.sync != .synced || row.subtasksTotal > 0 || row.due != nil || row.blocked != nil || row.deadline != nil || row.minutes != nil ||
             row.comments > 0 || !row.labels.isEmpty || project != nil
         if any {
             FlowLayout(spacing: 8, lineSpacing: 3) {
@@ -71,6 +72,7 @@ struct TaskMeta: View {
                         item("calendar", DueText.label(row, today: today, format: datePrefs.format) ?? "", color)
                     }
                 }
+                if let blocked = row.blocked { item("hourglass", blocked, Palette.muted) }
                 if let deadline = row.deadline { item("flag", deadlineLabel(deadline, today: today, format: datePrefs.format), Palette.muted) }
                 if let minutes = row.minutes { item("timer", durationLabel(minutes), Palette.muted) }
                 if row.comments > 0 { item("bubble.left", "\(row.comments)", Palette.muted) }
@@ -97,26 +99,27 @@ struct TaskRowView: View {
     var showProject = true
     var depth = 0
     var selected = false
-    var onToggle: (Bool) -> Void
+    /// Nil for a task the user can only look at.
+    var onToggle: ((Bool) -> Void)?
 
     @Environment(\.datePrefs) private var datePrefs
     @State private var checking = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            TaskCheckbox(priority: row.priority, checked: row.done || checking, title: row.title) { on in
+            TaskCheckbox(priority: row.priority, checked: row.done || checking, title: row.title, onToggle: onToggle.map { toggle in { on in
                 if on {
                     // The checkbox pops first and the row leaves a moment later.
                     checking = true
                     Task {
                         try? await Task.sleep(for: .milliseconds(380))
-                        onToggle(true)
+                        toggle(true)
                         checking = false
                     }
                 } else {
-                    onToggle(false)
+                    toggle(false)
                 }
-            }
+            } })
             .padding(.leading, CGFloat(depth) * 24)
             VStack(alignment: .leading, spacing: 0) {
                 Text(row.title)

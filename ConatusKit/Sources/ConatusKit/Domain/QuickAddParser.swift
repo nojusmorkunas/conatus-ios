@@ -17,11 +17,13 @@ public struct QuickAddParse: Equatable, Sendable {
     public var durationMinutes: Int?
     /// Wall-clock date and time ("2026-07-15T09:00") in the phone's time zone.
     public var reminderAt: String?
+    /// Minutes before the due date and time, from "remind me 10 minutes before".
+    public var reminderOffset: Int?
 
     public init(
         content: String, projectName: String? = nil, labelNames: [String] = [], priority: Int = 4,
         dueDate: String? = nil, dueTime: String? = nil, recurrence: String? = nil, deadlineDate: String? = nil,
-        durationMinutes: Int? = nil, reminderAt: String? = nil
+        durationMinutes: Int? = nil, reminderAt: String? = nil, reminderOffset: Int? = nil
     ) {
         self.content = content
         self.projectName = projectName
@@ -33,6 +35,7 @@ public struct QuickAddParse: Equatable, Sendable {
         self.deadlineDate = deadlineDate
         self.durationMinutes = durationMinutes
         self.reminderAt = reminderAt
+        self.reminderOffset = reminderOffset
     }
 
     /// A copy with some fields changed (Kotlin's `copy`).
@@ -428,6 +431,25 @@ private func matchReminder(_ words: [String], _ i: Int, _ today: String, _ month
     return Span(value: (date ?? today) + "T" + (time ?? "09:00"), length: cursor - i)
 }
 
+private let reminderBeforePhrase = Rx("^(\\S+) ?(minutes?|mins?|hours?|hrs?|days?|weeks?) (?:before|earlier|early)\\b")
+private let startingWords: Set<String> = ["starting", "from"]
+
+// "remind me 10 minutes before". It means something only next to a date.
+private func matchReminderBefore(_ words: [String], _ i: Int) -> (minutes: Int, length: Int)? {
+    guard words.word(i) == "remind", words.word(i + 1) == "me",
+          let phrase = reminderBeforePhrase.find(words.phrase(from: i + 2, count: 4)),
+          let amount = numberValue(phrase.groupValues[1]) else { return nil }
+    let unit = switch phrase.groupValues[2].first {
+    case "m": 1
+    case "h": 60
+    case "d": dayMinutes
+    default: 7 * dayMinutes
+    }
+    let minutes = amount * Double(unit)
+    guard minutes.truncatingRemainder(dividingBy: 1) == 0, minutes > 0, minutes <= Double(maxReminderOffset) else { return nil }
+    return (Int(minutes), 2 + phrase.value.components(separatedBy: " ").count)
+}
+
 public func parseQuickAdd(_ input: String, today: String, projectNames: [String]? = nil, labelNames: [String]? = nil, dateFormat: String? = nil) -> QuickAddParse {
     parseQuickAddPreview(input, today: today, projectNames: projectNames, labelNames: labelNames, dateFormat: dateFormat).parsed
 }
@@ -465,7 +487,11 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
     }
 
     var dateEnd = -1
+    // The date as typed. Next to a repeat it says when the repeat starts.
+    var startDate: String?
     var defaultTime = false
+    // Where "remind me … before" is, and its minutes and length.
+    var reminderBefore: (index: Int, minutes: Int, length: Int)?
     let leadingReminder = words.word(0) == "remind" && words.word(1) == "me" && words.word(2) == "to"
     var i = leadingReminder ? 3 : 0
     while i < words.count {
@@ -476,6 +502,11 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
                 consume(i, deadline.length, .deadline, value)
             }
             i += deadline.length
+            continue
+        }
+        if let before = matchReminderBefore(words, i) {
+            reminderBefore = reminderBefore ?? (i, before.minutes, before.length)
+            i += before.length
             continue
         }
         if let reminder = matchReminder(words, i, today, monthFirst) {
@@ -528,9 +559,9 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
             continue
         }
         if let repeating = matchRecurrence(source, words, i, today, monthFirst) {
-            if parsed.dueDate == nil, let rule = repeating.value {
+            if parsed.recurrence == nil, let rule = repeating.value {
                 parsed.recurrence = rule
-                parsed.dueDate = (try? firstOccurrence(rule, today: today)) ?? today
+                parsed.dueDate = parsed.dueDate ?? (try? firstOccurrence(rule, today: today)) ?? today
                 consume(i, repeating.length, .recurrence, rule)
                 dateEnd = i + repeating.length
             }
@@ -553,19 +584,24 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
         if let period = dayPart(words, i, afterDate: dateEnd == i),
            parsed.dueTime == nil || defaultTime, !period.today || parsed.dueDate == nil {
             parsed.dueTime = period.time
-            if period.today { parsed.dueDate = today }
+            if period.today {
+                startDate = today
+                parsed.dueDate = today
+            }
             defaultTime = true
             consume(i, period.length, period.today ? .date : .time, period.today ? today : period.time)
             i += period.length
             continue
         }
-        if parsed.dueDate == nil {
+        if startDate == nil {
             let skip = switch w {
+            case _ where parsed.recurrence != nil && startingWords.contains(w): words.word(i + 1) == "on" || words.word(i + 1) == "from" ? 2 : 1
             case "due": words.word(i + 1) == "by" ? 2 : 1
             case "by": 1
             default: 0
             }
             if let match = matchDate(words, i + skip, today: today, numericMonthFirst: monthFirst) {
+                startDate = match.date
                 parsed.dueDate = match.date
                 consume(i, skip + match.length, .date, match.date)
                 dateEnd = i + skip + match.length
@@ -576,6 +612,7 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
         i += 1
     }
 
+    if let rule = parsed.recurrence, let startDate { parsed.dueDate = (try? firstOccurrenceFrom(rule, start: startDate)) ?? startDate }
     if leadingReminder && (parsed.dueDate != nil || parsed.dueTime != nil) && parsed.recurrence == nil {
         let at = (parsed.dueDate ?? today) + "T" + (parsed.dueTime ?? "09:00")
         tokens = tokens.map { token in
@@ -591,6 +628,10 @@ public func parseQuickAddPreview(_ input: String, today: String, projectNames: [
         parsed.dueTime = nil
     }
     if parsed.dueTime != nil && parsed.dueDate == nil { parsed.dueDate = today }
+    if let reminderBefore, parsed.dueDate != nil {
+        parsed.reminderOffset = reminderBefore.minutes
+        consume(reminderBefore.index, reminderBefore.length, .reminder, String(reminderBefore.minutes))
+    }
     let content = source.enumerated().filter { !consumed.contains($0.offset) }.map(\.element).joined(separator: " ")
     if content.isEmpty { return QuickAddResult(parsed: QuickAddParse(content: source.joined(separator: " ")), tokens: []) }
     parsed.content = content

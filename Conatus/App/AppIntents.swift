@@ -24,9 +24,9 @@ struct AddTaskIntent: AppIntent {
         // An empty answer asks again, rather than adding a task the server would turn down.
         guard !spoken.isEmpty else { throw $text.needsValueError("What's the task?") }
         let today = container.store.today().iso
-        let lookups = try await container.db.read { try RowLookups.fetch($0) }
+        let lookups = try await container.db.read { try QuickAddLookups.fetch($0) }
         let format = container.store.datePrefs.format
-        let title = parseQuickAddPreview(spoken, today: today, projectNames: lookups.projects.map(\.name), labelNames: lookups.labels.map(\.name), dateFormat: format).parsed.content
+        let title = parseQuickAddPreview(spoken, today: today, projectNames: lookups.projectNames, labelNames: lookups.labelNames, dateFormat: format).parsed.content
         if let problem = tooLong(title, limit: MaxLength.title) { return .result(dialog: "That's too long to add. \(problem)") }
         let task = try await container.writes.quickAdd(spoken)
         await container.reminders.reschedule()

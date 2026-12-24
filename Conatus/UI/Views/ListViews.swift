@@ -294,10 +294,11 @@ struct MonthGrid: View {
 
 // MARK: Search
 
+let searchPrompt = "Tasks, projects, labels and filters"
+
 struct SearchResults: View {
     let query: String
-    let onProject: (String) -> Void
-    let onLabel: (String) -> Void
+    let onOpen: (Page) -> Void
 
     @Environment(AppModel.self) private var model
     @State private var state = SearchState.empty
@@ -306,15 +307,18 @@ struct SearchResults: View {
         let today = model.today
         ConatusList {
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                ListMessage(text: "Search task names and descriptions, projects and labels.").frame(minHeight: 240).plainRow()
-            } else if state.projects.isEmpty && state.labels.isEmpty && state.open.isEmpty && state.done.isEmpty {
+                ListMessage(text: "Search task names and descriptions, projects, labels and filters.").frame(minHeight: 240).plainRow()
+            } else if state.isEmpty {
                 ListMessage(text: "Nothing matches “\(query)”.").frame(minHeight: 240).plainRow()
             } else {
                 ForEach(state.projects) { project in
-                    DirectoryLine(name: project.name, symbol: projectSymbol(project.icon, inbox: project.isInbox), tint: Hue(name: project.color).dot, count: nil) { onProject(project.id) }
+                    DirectoryLine(name: project.name, symbol: projectSymbol(project.icon, inbox: project.isInbox), tint: Hue(name: project.color).dot, count: nil) { onOpen(.project(project.id)) }
                 }
                 ForEach(state.labels) { label in
-                    DirectoryLine(name: label.name, symbol: "tag", tint: Hue(name: label.color).dot, count: nil) { onLabel(label.id) }
+                    DirectoryLine(name: label.name, symbol: "tag", tint: Hue(name: label.color).dot, count: nil) { onOpen(.label(label.id)) }
+                }
+                ForEach(state.filters) { filter in
+                    DirectoryLine(name: filter.name, symbol: filterSymbol, tint: Palette.onSurfaceVariant, count: nil) { onOpen(.filter(filter.id)) }
                 }
                 if !state.open.isEmpty {
                     Section {
@@ -405,12 +409,12 @@ struct TrashList: View {
                     ListMessage(text: "Trash is empty. Deleted tasks and projects stay here until they're restored.").frame(minHeight: 320).plainRow()
                 }
                 ForEach(state.projects) { project in
-                    trashLine(project.name, detail: "Project", symbol: projectSymbol(project.icon), tint: Hue(name: project.color).dot) {
+                    trashLine(project.name, detail: "Project", symbol: projectSymbol(project.icon), tint: Hue(name: project.color).dot, canRestore: true) {
                         Task { try? await model.container.lists.restoreProject(project) }
                     }
                 }
                 ForEach(state.tasks) { trashed in
-                    trashLine(trashed.task.content, detail: trashed.project, symbol: nil, tint: Palette.muted) {
+                    trashLine(trashed.task.content, detail: trashed.project, symbol: nil, tint: Palette.muted, canRestore: trashed.canRestore) {
                         Task { try? await model.container.writes.restore(trashed.task) }
                     }
                 }
@@ -420,7 +424,7 @@ struct TrashList: View {
         .observing(model.db, id: 0, { db in try TrashState.fetch(db) }) { state = $0 }
     }
 
-    private func trashLine(_ title: String, detail: String?, symbol: String?, tint: Color, restore: @escaping () -> Void) -> some View {
+    private func trashLine(_ title: String, detail: String?, symbol: String?, tint: Color, canRestore: Bool, restore: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
             if let symbol { Image(systemName: symbol).foregroundStyle(tint).frame(width: 22) }
             VStack(alignment: .leading, spacing: 2) {
@@ -428,10 +432,12 @@ struct TrashList: View {
                 if let detail { Text(detail).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Restore", action: restore)
-                .font(.conatus(.labelLarge))
-                .buttonStyle(.bordered)
-                .tint(Palette.onSurface)
+            if canRestore {
+                Button("Restore", action: restore)
+                    .font(.conatus(.labelLarge))
+                    .buttonStyle(.bordered)
+                    .tint(Palette.onSurface)
+            }
         }
         .padding(.vertical, 6)
         .plainRow()

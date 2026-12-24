@@ -78,11 +78,11 @@ import Testing
 
     @Test func aTypedPhraseReplacesThePickedChoiceButLabelsAndRemindersStay() {
         var input = QuickAddInput(text: "Call mom")
-        input.pick(context, []) { $0.reminders = [1_000]; $0.labelIds = ["l1"] }
+        input.pick(context, []) { $0.reminders = [.at(1_000)]; $0.labelIds = ["l1"] }
         edit(&input, TaskEdit(priority: 2))
         input.type(context, "Call mom p3")
         #expect(input.picks.edit.priority == nil)
-        #expect(input.picks.reminders == [1_000])
+        #expect(input.picks.reminders == [.at(1_000)])
         #expect(task(input).priority == 3)
     }
 }

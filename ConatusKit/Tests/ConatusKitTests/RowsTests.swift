@@ -85,26 +85,26 @@ private func tree(_ task: TaskEntity, depth: Int = 0) -> TreeRow {
     private let zone = TimeZone(identifier: "Europe/Amsterdam")!
     private func millis(_ value: String) -> Int64 { localTimeToMillis(value, zone: zone)! }
 
-    @Test func aTimedTaskOffersItsTimeAndThreeBeforeIt() {
-        let choices = reminderChoices(dueDate: "2026-10-28", dueTime: "14:00", zone: zone, now: millis("2026-10-28T06:00"), existing: []) { $0 }
-        #expect(choices.map(\.label) == ["At the time of the task", "10 minutes before", "30 minutes before", "1 hour before"])
-        #expect(choices.last?.at == millis("2026-10-28T13:00"))
+    @Test func aTimedTaskOffersItsTimeAndSomeBeforeIt() {
+        let choices = reminderChoices(dueDate: "2026-10-28", dueTime: "14:00", zone: zone, now: millis("2026-10-26T06:00"), existing: [])
+        #expect(choices.map(\.label) == ["At the time", "10 minutes before", "30 minutes before", "1 hour before", "1 day before"])
+        #expect(choices[3].at == millis("2026-10-28T13:00"))
     }
 
-    @Test func aTaskWithOnlyADateOffersTheMorningOfItsDay() {
-        let choices = reminderChoices(dueDate: "2026-10-29", dueTime: nil, zone: zone, now: millis("2026-10-28T06:00"), existing: []) { $0 }
-        #expect(choices.map(\.label) == ["On the day, at 09:00"])
-        #expect(choices.first?.at == millis("2026-10-29T09:00"))
+    @Test func aTaskWithOnlyADateOffersMornings() {
+        let choices = reminderChoices(dueDate: "2026-10-29", dueTime: nil, zone: zone, now: millis("2026-10-26T06:00"), existing: [])
+        #expect(choices.map(\.label) == ["On the day at 09:00", "1 day before at 09:00", "2 days before at 09:00"])
+        #expect(choices[0].at == millis("2026-10-29T09:00"))
     }
 
-    @Test func pastAndExistingTimesAreLeftOutAndNoDateOffersNothing() {
-        let now = millis("2026-10-28T13:40")
-        let choices = reminderChoices(dueDate: "2026-10-28", dueTime: "14:00", zone: zone, now: now, existing: [millis("2026-10-28T13:50")]) { $0 }
-        #expect(choices.map(\.label) == ["At the time of the task"])
-        #expect(reminderChoices(dueDate: nil, dueTime: nil, zone: zone, now: now, existing: []) { $0 }.isEmpty)
+    @Test func pastAndExistingOnesAreLeftOutAndNoDateOffersNothing() {
+        let now = millis("2026-10-28T13:20")
+        let set = [ReminderEntity(id: "a", taskId: "t", remindAt: millis("2026-10-28T13:50")), ReminderEntity(id: "b", taskId: "t", remindAt: 0, offsetMinutes: 30)]
+        #expect(reminderChoices(dueDate: "2026-10-28", dueTime: "14:00", zone: zone, now: now, existing: set).map(\.label) == ["At the time"])
+        #expect(reminderChoices(dueDate: nil, dueTime: nil, zone: zone, now: now, existing: []).isEmpty)
     }
 
-    @Test func quickAddsWallClockTimeIsReadInTheAccountsZone() {
+    @Test func quickAddsWallClockTimeIsReadInTheZoneGiven() {
         #expect(localTimeToMillis("2026-10-28T09:00", zone: zone) == instantToMillis("2026-10-28T08:00:00Z"))
         #expect(localTimeToMillis("tomorrow", zone: zone) == nil)
     }

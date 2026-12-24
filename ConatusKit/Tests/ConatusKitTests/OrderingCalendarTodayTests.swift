@@ -159,6 +159,7 @@ import Testing
         #expect(formatDate(date, format: "MM/dd/yyyy") == "03/09/2026")
         #expect(formatDate(date, format: "dd/MM/yyyy") == "09/03/2026")
         #expect(formatDate(date, format: "dd.MM.yyyy") == "09.03.2026")
+        #expect(formatDate(date, format: dateFormatFor("dd MMM yyyy", locale: Locale(identifier: "de_DE"))) == "09 Mar 2026")
         #expect(formatDate(date, format: dateFormatFor("dd.MM.yyyy", locale: Locale(identifier: "en_US"))) == "09.03.2026")
     }
 

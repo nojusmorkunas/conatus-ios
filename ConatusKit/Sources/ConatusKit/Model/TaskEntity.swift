@@ -28,6 +28,12 @@ public struct TaskEntity: Hashable, Sendable, Identifiable {
     public var deletedAt: String?
     /// The last date a repeating task runs on, inclusive.
     public var recurrenceEndDate: String?
+    /// The day of the month a repeat goes back to, set while a shorter month holds the task on an earlier one.
+    public var recurrenceDay: Int?
+    /// The tasks to do first.
+    public var blockedBy: [String]
+    /// Whose task it is, in a shared project.
+    public var assigneeId: String?
 
     public init(
         id: String, projectId: String, sectionId: String? = nil, parentId: String? = nil,
@@ -35,7 +41,8 @@ public struct TaskEntity: Hashable, Sendable, Identifiable {
         dueDate: String? = nil, dueTime: String? = nil, deadlineDate: String? = nil, recurrence: String? = nil,
         durationMinutes: Int? = nil, isCompleted: Bool = false, order: String = "", updatedAt: String = "",
         labelIds: [String] = [], commentCount: Int = 0,
-        completedAt: String? = nil, deletedAt: String? = nil, recurrenceEndDate: String? = nil
+        completedAt: String? = nil, deletedAt: String? = nil, recurrenceEndDate: String? = nil,
+        recurrenceDay: Int? = nil, blockedBy: [String] = [], assigneeId: String? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -57,6 +64,9 @@ public struct TaskEntity: Hashable, Sendable, Identifiable {
         self.completedAt = completedAt
         self.deletedAt = deletedAt
         self.recurrenceEndDate = recurrenceEndDate
+        self.recurrenceDay = recurrenceDay
+        self.blockedBy = blockedBy
+        self.assigneeId = assigneeId
     }
 
     /// A copy with some fields changed (Kotlin's `copy`).

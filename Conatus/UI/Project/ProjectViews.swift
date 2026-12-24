@@ -1,10 +1,10 @@
 import ConatusKit
 import SwiftUI
 
-// Project and label pieces shared by the layouts: the directory, the page with its sections,
+// Project, label and filter pieces shared by the layouts: the directory, the page with its sections,
 // drag and drop and the board, and the editors. Each layout brings its own frame.
 
-/// Every project as a tree, then labels, then Completed, Trash and the archived projects.
+/// Every project as a tree, then labels, filters, Completed, Trash and the archived projects.
 struct ProjectDirectory: View {
     let onOpen: (Page) -> Void
     var selected: Page?
@@ -32,6 +32,15 @@ struct ProjectDirectory: View {
                 ForEach(lookups.labels) { label in
                     DirectoryLine(name: label.name, symbol: "tag", tint: Hue(name: label.color).dot, count: nil, selected: selected == .label(label.id)) {
                         onOpen(.label(label.id))
+                    }
+                }
+                directoryHeading("Filters", add: "New filter") { router.open(.newFilter) }
+                if lookups.filters.isEmpty {
+                    Text("No filters yet.").textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant).plainRow(top: 4, bottom: 4)
+                }
+                ForEach(lookups.filters) { filter in
+                    DirectoryLine(name: filter.name, symbol: filterSymbol, tint: Palette.onSurfaceVariant, count: nil, selected: selected == .filter(filter.id)) {
+                        onOpen(.filter(filter.id))
                     }
                 }
             }
@@ -69,7 +78,10 @@ private enum ListEntry: Identifiable, Hashable {
     }
 }
 
-/// A project or label page: the list (or board) with its sections, and the options for it.
+/// A saved filter, wherever one is listed.
+let filterSymbol = "line.3.horizontal.decrease"
+
+/// A project, label or filter page: the list (or board) with its sections, and the options for it.
 struct ListPage: View {
     let page: Page
     var showsAddButton = true
@@ -84,11 +96,28 @@ struct ListPage: View {
     @State private var naming: SectionNaming?
     @State private var confirmingDelete = false
     @State private var deletingSection: SectionEntity?
-    /// The id the server gave a project made on this phone, followed so the page stays open.
+    /// The id the server gave a list made on this phone, followed so the page stays open.
     @State private var serverId: String?
 
-    private var projectId: String? { if case let .project(id) = page { serverId ?? model.container.outbox.renamedTo(id) ?? id } else { nil } }
-    private var labelId: String? { if case let .label(id) = page { model.container.outbox.renamedTo(id) ?? id } else { nil } }
+    private var projectId: String? { if case let .project(id) = page { currentId(id) } else { nil } }
+    private var labelId: String? { if case let .label(id) = page { currentId(id) } else { nil } }
+    private var filterId: String? { if case let .filter(id) = page { currentId(id) } else { nil } }
+    private func currentId(_ id: String) -> String { serverId ?? model.container.outbox.renamedTo(id) ?? id }
+
+    /// Everything the list is read with, so a change to any of it reads it again.
+    private struct Query: Equatable {
+        let projectId, labelId, filterId, me: String?
+        let today: LocalDate
+        let board: Set<String>
+        let monthFirst: Bool
+    }
+
+    private var query: Query {
+        Query(
+            projectId: projectId, labelId: labelId, filterId: filterId, me: model.userId, today: model.today, board: model.boardProjects,
+            monthFirst: model.datePrefs.format.hasPrefix("M")
+        )
+    }
 
     var body: some View {
         let today = model.today
@@ -114,6 +143,8 @@ struct ListPage: View {
                         Image(systemName: projectSymbol(project.icon, inbox: project.isInbox)).foregroundStyle(Hue(name: project.color).dot)
                     } else if let label = state?.label {
                         Image(systemName: "tag").foregroundStyle(Hue(name: label.color).dot)
+                    } else if state?.filter != nil {
+                        Image(systemName: filterSymbol).foregroundStyle(Palette.onSurfaceVariant)
                     }
                     Text(state?.title ?? "").textStyle(.titleMedium).lineLimit(1)
                 }
@@ -123,7 +154,7 @@ struct ListPage: View {
             ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-            if showsAddButton, projectId != nil, !model.selection.active {
+            if showsAddButton, projectId != nil, state?.canEdit != false, !model.selection.active {
                 AddButton { router.open(.quickAdd(QuickAddTarget(projectId: projectId))) }
                     .padding(.trailing, 20)
                     .padding(.bottom, 12)
@@ -143,19 +174,22 @@ struct ListPage: View {
         .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { deleteList() }
         } message: {
-            Text(projectId != nil ? "Its sections and tasks go to Trash, where they can be restored." : "It comes off every task that has it.")
+            Text(deleteMessage)
         }
-        .observing(model.db, id: [projectId ?? "", labelId ?? "", today.iso, model.boardProjects.sorted().joined()], { [projectId, labelId, board = model.boardProjects] db in
-            try ListState.fetch(db, projectId: projectId, labelId: labelId, today: today, board: board)
+        .observing(model.db, id: query, { [query] db in
+            try ListState.fetch(
+                db, projectId: query.projectId, labelId: query.labelId, filterId: query.filterId, today: query.today, board: query.board,
+                me: query.me, monthFirst: query.monthFirst
+            )
         }) { value in
             state = value
             entries = value.groups.flatMap { group in
                 (group.section.map { [ListEntry.heading($0, count: group.rows.count)] } ?? []) + group.rows.map(ListEntry.task)
             }
-            guard value.project == nil && value.label == nil else { return }
+            guard value.project == nil && value.label == nil && value.filter == nil else { return }
             // The server just created it under its own id: follow it. Otherwise the list was
             // archived, deleted, removed by a sync, or never existed here.
-            if case let .project(id) = page, let renamed = model.container.outbox.renamedTo(id), renamed != serverId {
+            if let id = page.listId, let renamed = model.container.outbox.renamedTo(id), renamed != serverId {
                 serverId = renamed
             } else {
                 leave()
@@ -169,7 +203,7 @@ struct ListPage: View {
 
     @ViewBuilder private func listContent(_ state: ListState, today: LocalDate) -> some View {
         if entries.isEmpty {
-            ListMessage(text: projectId != nil ? "No tasks here yet." : "No open tasks have this label.").frame(minHeight: 240).plainRow()
+            ListMessage(text: emptyMessage(state)).frame(minHeight: 240).plainRow()
         }
         ForEach(entries) { entry in
             entryRow(entry, state: state, today: today)
@@ -177,9 +211,14 @@ struct ListPage: View {
         .onMove(perform: moveHandler)
     }
 
-    /// Only a project's tasks can be dragged; a label gathers tasks from many projects.
+    private func emptyMessage(_ state: ListState) -> String {
+        if let problem = state.filterProblem { return "This filter's query is no longer valid: \(problem)" }
+        return state.filter != nil ? "No matching tasks." : state.label != nil ? "No open tasks have this label." : "No tasks here yet."
+    }
+
+    /// Only a project's tasks can be dragged; a label or filter gathers tasks from many projects.
     private var moveHandler: ((IndexSet, Int) -> Void)? {
-        guard projectId != nil else { return nil }
+        guard state?.canEdit == true else { return nil }
         return { source, destination in move(from: source, to: destination) }
     }
 
@@ -189,29 +228,41 @@ struct ListPage: View {
             sectionHeading(section, count: count, state: state)
                 .moveDisabled(true)
         case let .task(tree):
-            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth, draggable: projectId != nil && tree.depth == 0)
-                .moveDisabled(projectId == nil || tree.depth > 0 || model.selection.active)
+            TaskListRow(row: tree.row, today: today, showProject: projectId == nil, depth: tree.depth, draggable: state.canEdit && tree.depth == 0)
+                .moveDisabled(!state.canEdit || tree.depth > 0 || model.selection.active)
         }
     }
 
     private var deleteTitle: String {
         if let project = state?.project { return "Delete “\(project.name)”?" }
         if let label = state?.label { return "Delete the label “\(label.name)”?" }
+        if let filter = state?.filter { return "Delete “\(filter.name)”?" }
         return "Delete?"
+    }
+
+    private var deleteMessage: String {
+        if projectId != nil { return "Its sections and tasks go to Trash, where they can be restored." }
+        return labelId != nil ? "It comes off every task that has it." : "The tasks it shows stay."
     }
 
     @ViewBuilder private var menu: some View {
         Menu {
             if let project = state?.project {
-                Button { router.open(.editProject(project.id)) } label: { Label("Edit project", systemImage: "pencil") }
+                let owner = project.access.isOwner
+                if owner { Button { router.open(.editProject(project.id)) } label: { Label("Edit project", systemImage: "pencil") } }
+                if model.session.isSignedIn, !project.id.isLocalId {
+                    Button { router.open(.members(project.id)) } label: { Label(owner ? "Share" : "View members", systemImage: owner ? "person.badge.plus" : "person.2") }
+                }
                 Button { Task { try? await model.container.lists.favoriteProject(project, !project.isFavorite) } } label: {
                     Label(project.isFavorite ? "Remove from favourites" : "Add to favourites", systemImage: project.isFavorite ? "star.slash" : "star")
                 }
                 Button { model.setBoard(project.id, !(state?.board ?? false)) } label: {
                     Label(state?.board == true ? "Show as list" : "Show as board", systemImage: state?.board == true ? "list.bullet" : "rectangle.split.3x1")
                 }
-                Button { naming = SectionNaming(title: "New section", text: "", action: "Add", section: nil) } label: { Label("Add section", systemImage: "plus.rectangle") }
-                if let archived = state?.archivedSections, !archived.isEmpty {
+                if state?.canEdit == true {
+                    Button { naming = SectionNaming(title: "New section", text: "", action: "Add", section: nil) } label: { Label("Add section", systemImage: "plus.rectangle") }
+                }
+                if state?.canEdit == true, let archived = state?.archivedSections, !archived.isEmpty {
                     Menu {
                         ForEach(archived) { section in
                             Button(section.name) { Task { try? await model.container.lists.archiveSection(section, false) } }
@@ -221,7 +272,7 @@ struct ListPage: View {
                 if model.session.isSignedIn {
                     Button { router.open(.projectComments(project.id)) } label: { Label("Comments", systemImage: "bubble.left") }
                 }
-                if !project.isInbox {
+                if owner && !project.isInbox {
                     Divider()
                     Button { Task { try? await model.container.lists.archiveProject(project, true); leave() } } label: { Label("Archive", systemImage: "archivebox") }
                     Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete project", systemImage: "trash") }
@@ -229,6 +280,9 @@ struct ListPage: View {
             } else if let label = state?.label {
                 Button { router.open(.editLabel(label.id)) } label: { Label("Edit label", systemImage: "pencil") }
                 Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete label", systemImage: "trash") }
+            } else if let filter = state?.filter {
+                Button { router.open(.editFilter(filter.id)) } label: { Label("Edit filter", systemImage: "pencil") }
+                Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete filter", systemImage: "trash") }
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -241,17 +295,19 @@ struct ListPage: View {
         let index = sections.firstIndex(of: section) ?? 0
         return HStack {
             SectionHeading(title: section.name, count: count)
-            Menu {
-                Button { router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section.id))) } label: { Label("Add task", systemImage: "plus") }
-                Button { naming = SectionNaming(title: "Rename section", text: section.name, action: "Rename", section: section) } label: { Label("Rename", systemImage: "pencil") }
-                if index > 0 { Button { moveSection(section, up: true, sections: sections) } label: { Label("Move up", systemImage: "arrow.up") } }
-                if index < sections.count - 1 { Button { moveSection(section, up: false, sections: sections) } label: { Label("Move down", systemImage: "arrow.down") } }
-                Button { Task { try? await model.container.lists.archiveSection(section, true) } } label: { Label("Archive", systemImage: "archivebox") }
-                Button(role: .destructive) { deletingSection = section } label: { Label("Delete", systemImage: "trash") }
-            } label: {
-                Image(systemName: "ellipsis").foregroundStyle(Palette.onSurfaceVariant).frame(width: 44, height: 36)
+            if state.canEdit {
+                Menu {
+                    Button { router.open(.quickAdd(QuickAddTarget(projectId: projectId, sectionId: section.id))) } label: { Label("Add task", systemImage: "plus") }
+                    Button { naming = SectionNaming(title: "Rename section", text: section.name, action: "Rename", section: section) } label: { Label("Rename", systemImage: "pencil") }
+                    if index > 0 { Button { moveSection(section, up: true, sections: sections) } label: { Label("Move up", systemImage: "arrow.up") } }
+                    if index < sections.count - 1 { Button { moveSection(section, up: false, sections: sections) } label: { Label("Move down", systemImage: "arrow.down") } }
+                    Button { Task { try? await model.container.lists.archiveSection(section, true) } } label: { Label("Archive", systemImage: "archivebox") }
+                    Button(role: .destructive) { deletingSection = section } label: { Label("Delete", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Palette.onSurfaceVariant).frame(width: 44, height: 36)
+                }
+                .accessibilityLabel("Options for \(section.name)")
             }
-            .accessibilityLabel("Options for \(section.name)")
         }
         .padding(.top, 12)
         .plainRow()
@@ -308,6 +364,7 @@ struct ListPage: View {
         Task {
             if let project = state?.project { try? await model.container.lists.deleteProject(project) }
             if let label = state?.label { try? await model.container.lists.deleteLabel(label) }
+            if let filter = state?.filter { try? await model.container.lists.deleteFilter(filter) }
             leave()
         }
     }
@@ -391,9 +448,9 @@ struct BoardView: View {
                 SectionHeading(title: group.section?.name ?? "No section", count: roots.count)
                 ForEach(roots) { tree in
                     HStack(alignment: .top, spacing: 0) {
-                        TaskCheckbox(priority: tree.row.priority, checked: tree.row.done, title: tree.row.title) { on in
+                        TaskCheckbox(priority: tree.row.priority, checked: tree.row.done, title: tree.row.title, onToggle: state.canEdit ? { on in
                             if on { TaskActions(model).complete(tree.row.id) } else { TaskActions(model).reopen(tree.row.id) }
-                        }
+                        } : nil)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(tree.row.title).textStyle(.bodyMedium).foregroundStyle(Palette.onSurface).lineLimit(3)
                             TaskMeta(row: tree.row, today: state.today)
@@ -407,11 +464,13 @@ struct BoardView: View {
                     .contentShape(.conatusMedium)
                     .onTapGesture { router.open(.task(tree.row.id)) }
                 }
-                Button { onAdd(group.section) } label: {
-                    Label("Add task", systemImage: "plus").textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
+                if state.canEdit {
+                    Button { onAdd(group.section) } label: {
+                        Label("Add task", systemImage: "plus").textStyle(.bodyMedium).foregroundStyle(Palette.onSurfaceVariant)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
                 }
-                .buttonStyle(.plain)
-                .frame(minHeight: 44)
             }
             .frame(width: 280, alignment: .leading)
         }
@@ -500,7 +559,7 @@ struct ProjectEditor: View {
         }
     }
 
-    /// Projects it can sit under: not itself, its own sub-projects, the Inbox, or archived ones.
+    /// Projects it can sit under: not itself, its own sub-projects, the Inbox, someone else's or archived ones.
     private var parents: [ProjectEntity] {
         var excluded: Set<String> = []
         if let projectId {
@@ -512,7 +571,7 @@ struct ProjectEditor: View {
                 level = next
             }
         }
-        return projects.filter { !$0.isInbox && !$0.isArchived && $0.deletedAt == nil && !excluded.contains($0.id) }
+        return projects.filter { !$0.isInbox && !$0.isArchived && $0.access.isOwner && $0.deletedAt == nil && !excluded.contains($0.id) }
     }
 
     private func iconButton(_ value: String?, _ symbol: String) -> some View {
@@ -592,6 +651,77 @@ struct LabelEditor: View {
     }
 }
 
+/// Creates or edits a saved filter: its name and its query, with what's wrong with the query while it doesn't read.
+struct FilterEditor: View {
+    let filterId: String?
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var query = ""
+    @State private var original: FilterEntity?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { NameField(name: $name, focusOnOpen: filterId == nil, onDone: save) }
+                Section("Query") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("p1 & (today | overdue)", text: $query)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit(save)
+                            .accessibilityLabel("Query")
+                        LimitNotice(problem)
+                    }
+                }
+            }
+            .animation(.snappy, value: problem)
+            .scrollContentBackground(.hidden)
+            .background(Palette.sheet)
+            .navigationTitle(filterId == nil ? "New filter" : "Edit filter")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(filterId == nil ? "Add" : "Save", action: save).disabled(!ready) }
+            }
+        }
+        .presentationDetents([.medium])
+        .tint(Palette.primary)
+        .task {
+            if let filterId, let filter = try? await model.db.read({ try $0.filters.get(filterId) }) {
+                original = filter
+                name = filter.name
+                query = filter.query
+            }
+        }
+    }
+
+    private var ready: Bool { validName(name) && !query.trimmingCharacters(in: .whitespaces).isEmpty && problem == nil }
+
+    /// Why the query doesn't read, or nil when it does or there's none yet.
+    private var problem: String? {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        do { _ = try parseFilter(query) } catch { return error.message.prefix(1).uppercased() + error.message.dropFirst() }
+        return tooLong(query, limit: MaxLength.filter)
+    }
+
+    private func save() {
+        guard ready else { return }
+        let name = name.trimmingCharacters(in: .whitespaces)
+        let query = query.trimmingCharacters(in: .whitespaces)
+        Task {
+            if let original {
+                try? await model.container.lists.editFilter(original, name: name, query: query)
+            } else {
+                try? await model.container.lists.createFilter(name: name, query: query)
+            }
+            dismiss()
+        }
+    }
+}
+
 /// Archived projects, each with Unarchive. With a server, only those archived on this phone show here.
 struct ArchivedProjectsSheet: View {
     @Environment(AppModel.self) private var model
@@ -641,7 +771,8 @@ struct MoveSheet: View {
         NavigationStack {
             List {
                 if let lookups {
-                    ForEach(lookups.projects.inTreeOrder(), id: \.project.id) { project, depth in
+                    // Only where the user may add tasks.
+                    ForEach(lookups.projects.filter(\.access.canEdit).inTreeOrder(), id: \.project.id) { project, depth in
                         option(project.name, symbol: projectSymbol(project.icon, inbox: project.isInbox), tint: Hue(name: project.color).dot, depth: depth,
                                selected: current?.projectId == project.id && current?.sectionId == nil) {
                             move(project.id, nil)

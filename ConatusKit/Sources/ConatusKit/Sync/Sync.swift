@@ -66,18 +66,22 @@ public struct ReminderPlan: Equatable, Sendable {
 /// ones take the new time, ringing again when it's still to come. When [everyUnseen] (the list has
 /// them all, not only the due ones), a reminder the phone has from the server but the list leaves
 /// out was seen on another device, or deleted there if its time hasn't come. Reminders with a change
-/// still [queued] keep the phone's version.
+/// still [queued] keep the phone's version, and so do those that move with a task that has one.
 public func planReminders(known: [ReminderEntity], listed: [ReminderDTO], everyUnseen: Bool, queued: Set<String>, now: Int64) -> ReminderPlan {
     let mine = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let upserts = listed.filter { !queued.contains($0.id) }.compactMap { dto -> ReminderEntity? in
+    func held(_ id: String, _ taskId: String, _ offset: Int?) -> Bool { queued.contains(id) || (offset != nil && queued.contains(taskId)) }
+    let upserts = listed.filter { !held($0.id, $0.taskId, $0.offsetMinutes) }.compactMap { dto -> ReminderEntity? in
         let at = instantToMillis(dto.remindAt)
         let local = mine[dto.id]
-        if let local, local.remindAt == at { return nil }
-        return ReminderEntity(id: dto.id, taskId: dto.taskId, remindAt: at, notified: (local?.notified ?? false) && at <= now, scheduledFor: local?.scheduledFor)
+        if let local, local.remindAt == at, local.offsetMinutes == dto.offsetMinutes { return nil }
+        return ReminderEntity(
+            id: dto.id, taskId: dto.taskId, remindAt: at, notified: (local?.notified ?? false) && at <= now, scheduledFor: local?.scheduledFor,
+            offsetMinutes: dto.offsetMinutes
+        )
     }
     guard everyUnseen else { return ReminderPlan(upserts: upserts, seen: [], deleted: []) }
     let ids = Set(listed.map(\.id))
-    let gone = known.filter { !$0.notified && !ids.contains($0.id) && !queued.contains($0.id) && !$0.id.isLocalId }
+    let gone = known.filter { !$0.notified && !ids.contains($0.id) && !held($0.id, $0.taskId, $0.offsetMinutes) && !$0.id.isLocalId }
     return ReminderPlan(upserts: upserts, seen: gone.filter { $0.remindAt <= now }.map(\.id), deleted: gone.filter { $0.remindAt > now }.map(\.id))
 }
 
@@ -91,6 +95,13 @@ public enum SyncState: Equatable, Sendable {
     case idle
     case running
     case failed(String)
+}
+
+/// Whether [theirs] may be from before a queued change to another task. Such a change can complete,
+/// reopen, delete, restore, move or unblock this one here too, and the server only does so once it has it.
+public func behindQueue(_ local: TaskEntity, _ theirs: TaskEntity) -> Bool {
+    local.isCompleted != theirs.isCompleted || (local.deletedAt == nil) != (theirs.deletedAt == nil) || local.projectId != theirs.projectId
+        || local.sectionId != theirs.sectionId || Set(local.blockedBy) != Set(theirs.blockedBy)
 }
 
 /// Brings the database and the server together, silently. It pulls first and merges the server's
@@ -199,10 +210,10 @@ public final class SyncRepository: Sendable {
                 try db.tasks.setCommentCount(taskId, try db.comments.countForTask(taskId))
                 let known = Dictionary(try db.reminders.forTask(taskId).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 let now = nowMillis()
-                try db.reminders.upsert(reminders.filter { !queued.contains($0.id) }.map { dto in
+                try db.reminders.upsert(reminders.filter { !queued.contains($0.id) && ($0.offsetMinutes == nil || !queued.contains(taskId)) }.map { dto in
                     let at = instantToMillis(dto.remindAt)
                     // One whose time passed before the phone knew of it isn't shown late.
-                    return ReminderEntity(id: dto.id, taskId: taskId, remindAt: at, notified: known[dto.id]?.notified ?? (at <= now), scheduledFor: known[dto.id]?.scheduledFor)
+                    return ReminderEntity(id: dto.id, taskId: taskId, remindAt: at, notified: known[dto.id]?.notified ?? (at <= now), scheduledFor: known[dto.id]?.scheduledFor, offsetMinutes: dto.offsetMinutes)
                 })
                 try db.reminders.deleteOthers(taskId: taskId, keep: reminders.map(\.id))
             }
@@ -210,11 +221,28 @@ public final class SyncRepository: Sendable {
     }
 
     private func run(_ api: ConatusAPI) async throws {
+        let held = try await pull(api, holding: true)
+        let result = try await outbox.push(api)
+        if held, result != .signedOut { _ = try await pull(api, holding: false) }
+        switch result {
+        case .done: break
+        case .signedOut: throw SignedOutError()
+        case .tryLater: throw TryLaterError()
+        }
+    }
+
+    /// Fetches the server's changes. While [holding], a copy that is behind the phone's (see
+    /// [behindQueue]) is left for a second pull, after the queue. Returns whether any was.
+    private func pull(_ api: ConatusAPI, holding: Bool) async throws -> Bool {
         let context = try await api.context()
         store.updateUser(context.user)
         let projects = try await api.projects()
         let sections = try await api.sections()
         let labels = try await api.labels()
+        // A sign-in from before filters were synced may not be allowed to read them. The rest still syncs.
+        var allowed: [FilterDTO]?
+        do { allowed = try await api.filters() } catch let error as HTTPError where error.status == 403 || error.status == 404 {}
+        let filters = allowed
         // A project the phone hasn't seen (shared with you, or unarchived elsewhere) brings tasks
         // that never showed up in a delta, so those syncs fetch every task again.
         let known = Set(try await db.read { try $0.projects.all() }.filter { !$0.isArchived && $0.deletedAt == nil }.map(\.id))
@@ -222,22 +250,34 @@ public final class SyncRepository: Sendable {
         let changes = try await fetchTaskChanges { cursor in try await api.tasks(updatedSince: since, cursor: cursor) }
         let plan = planTaskChanges(changes.items)
         let outbox = self.outbox
-        let closed = try await db.write { db -> [String] in
+        let (closed, held) = try await db.write { db -> ([String], Bool) in
             var closed: [String] = []
+            var held = false
             if let serverInbox = projects.first(where: \.isInbox), let localInbox = try db.projects.inbox(), localInbox.id.isLocalId {
                 try outbox.adoptProject(db, localInbox.id, serverInbox.id)
             }
             // Read inside the transaction, so a write made meanwhile is merged, not overwritten.
             let queued = Dictionary(grouping: try db.changes.all(), by: \.taskId)
-            // Projects, sections and labels with changes still queued keep the phone's version until they're through.
+            let sending = holding && queued.values.joined().contains { $0.failure == nil }
+            func hold(_ dto: TaskDTO) throws -> Bool {
+                guard sending, let local = try db.tasks.get(dto.id), behindQueue(local, dto.toEntity()) else { return false }
+                held = true
+                return true
+            }
+            // Projects, sections, labels and filters with changes still queued keep the phone's version until they're through.
             try db.projects.upsert(projects.filter { queued[$0.id] == nil }.map { $0.toEntity() })
             try db.projects.deleteOthers(keep: projects.map(\.id))
             try db.sections.upsert(sections.filter { queued[$0.id] == nil }.map { $0.toEntity() })
             try db.sections.deleteOthers(keep: sections.map(\.id))
             try db.labels.upsert(labels.filter { queued[$0.id] == nil }.map { $0.toEntity() })
             try db.labels.deleteOthers(keep: labels.map(\.id))
+            if let filters {
+                try db.filters.upsert(filters.filter { queued[$0.id] == nil }.map { $0.toEntity() })
+                try db.filters.deleteOthers(keep: filters.map(\.id))
+            }
             for dto in plan.upserts {
                 guard let mine = queued[dto.id] else {
+                    if try hold(dto) { continue }
                     if closedElsewhere(try db.tasks.get(dto.id), dto) { closed.append(dto.id) }
                     try db.tasks.upsert([dto.toEntity()])
                     continue
@@ -267,13 +307,13 @@ public final class SyncRepository: Sendable {
                         // Changed here, deleted there: the user decides.
                         try db.conflicts.upsert(Conflict(taskId: id, theirs: "{}", deleted: true))
                     }
-                } else {
+                } else if try !hold(dto) {
                     if closedElsewhere(try db.tasks.get(id), dto) { closed.append(id) }
                     try db.tasks.upsert([dto.toEntity()])
                 }
             }
             try db.tasks.deleteOrphans()
-            return closed
+            return (closed, held)
         }
         await dismissReminders(closed)
         // Every unseen reminder, so one set on another device rings here at its time. A server
@@ -293,11 +333,8 @@ public final class SyncRepository: Sendable {
             for id in plan.seen { try db.reminders.setNotified(id) }
             for id in plan.deleted { try db.reminders.delete(id) }
         }
-        store.recordSync(tasksUpdatedSince: changes.serverTime, at: Date())
-        switch try await outbox.push(api) {
-        case .done: break
-        case .signedOut: throw SignedOutError()
-        case .tryLater: throw TryLaterError()
-        }
+        // Those left out have to come again.
+        if !held { store.recordSync(tasksUpdatedSince: changes.serverTime, at: Date()) }
+        return held
     }
 }

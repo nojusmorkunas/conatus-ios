@@ -95,8 +95,24 @@ private func taskDTO(_ id: String, _ updatedAt: String, deletedAt: String? = nil
         #expect(plan.seen == ["seen-elsewhere"])
         #expect(plan.deleted == ["deleted-elsewhere"])
 
+        // One that keeps its distance to a task's date stays with a task that has a change to send.
+        var relative = known[0]
+        relative.offsetMinutes = 10
+        let moved = ReminderDTO(id: relative.id, taskId: relative.taskId, remindAt: "2026-10-30T18:00:00Z", offsetMinutes: 10)
+        #expect(planReminders(known: [relative], listed: [moved], everyUnseen: true, queued: [relative.taskId], now: now) == ReminderPlan(upserts: [], seen: [], deleted: []))
+
         // Only the due ones: nothing can be told apart from a reminder that's still to come.
         #expect(planReminders(known: known, listed: [], everyUnseen: false, queued: [], now: now) == ReminderPlan(upserts: [], seen: [], deleted: []))
+    }
+}
+
+@Suite struct BehindQueueTests {
+    @Test func onlyWhatAChangeToAnotherTaskCanDoMakesTheServersCopyLookBehind() {
+        let local = TaskEntity(id: "a", projectId: "p", content: "a", order: "a")
+        #expect(!behindQueue(local, local.with { $0.content = "renamed"; $0.dueDate = "2026-10-27"; $0.updatedAt = "later" }))
+        #expect(behindQueue(local.with { $0.isCompleted = true }, local))
+        #expect(behindQueue(local.with { $0.deletedAt = "2026-10-26T11:00:00.000Z" }, local))
+        #expect(behindQueue(local, local.with { $0.blockedBy = ["b"] }))
     }
 }
 
@@ -128,6 +144,11 @@ private func change(_ seq: Int64, _ task: String, _ kind: ChangeKind = .update, 
     @Test func aChangeNamingSomethingNotCreatedYetWaits() {
         let task = PendingChange(seq: 1, taskId: "local:t", kind: .create, body: #"{"projectId":"local:p","content":"x"}"#, summary: "")
         #expect(nextToSend([task]) == nil)
+    }
+
+    @Test func onlyAnIdCanMakeAChangeWaitNotTextThatLooksLikeOne() {
+        #expect(nextToSend([change(1, "a").with { $0.body = #"{"content":"local:x"}"# }])?.seq == 1)
+        #expect(nextToSend([change(1, "a").with { $0.body = #"{"blockedBy":["local:x"]}"# }]) == nil)
     }
 
     @Test func nothingToSendWhenTheQueueIsEmptyOrEverythingFailed() {
@@ -232,9 +253,29 @@ private func change(_ seq: Int64, _ task: String, _ kind: ChangeKind = .update, 
         #expect(merge(local: local, theirs: base, queued: [queued("content", seq: 1), second]).conflicts.isEmpty)
     }
 
-    @Test func labelsCompareAsASet() {
-        let local = base.with { $0.labelIds = ["x", "y"] }
-        #expect(merge(local: local, theirs: base.with { $0.labelIds = ["y", "x"] }, queued: [queued("labelIds")]).conflicts.isEmpty)
+    @Test func labelsAndBlockersCompareAsASet() {
+        let local = base.with { $0.labelIds = ["x", "y"]; $0.blockedBy = ["b", "c"] }
+        let theirs = base.with { $0.labelIds = ["y", "x"]; $0.blockedBy = ["c", "b"] }
+        #expect(merge(local: local, theirs: theirs, queued: [queued("labelIds", "blockedBy")]).conflicts.isEmpty)
+    }
+
+    @Test func aRepeatOnItsWayThroughQueuedCompletionsIsNoConflict() {
+        let daily = base.with { $0.recurrence = "every day" }
+        func complete(_ seq: Int64, _ from: String) -> PendingChange {
+            PendingChange(seq: seq, taskId: "t", kind: .complete, body: #"{"occurrence":"\#(from)"}"#, summary: "", base: daily.with { $0.dueDate = from }.baseFor(["dueDate"]).text)
+        }
+        let local = daily.with { $0.dueDate = "2026-10-28" }
+        let changes = [complete(1, "2026-10-26"), complete(2, "2026-10-27")]
+        // The server took the first and hasn't had the second.
+        #expect(merge(local: local, theirs: daily.with { $0.dueDate = "2026-10-27" }, queued: changes).conflicts.isEmpty)
+        // Another device moved it somewhere else.
+        #expect(merge(local: local, theirs: daily.with { $0.dueDate = "2026-11-05" }, queued: changes).conflicts.keys == ["dueDate"])
+    }
+
+    @Test func aTaskMovedHereKeepsItsPlaceUntilTheMoveHasGoneOut() {
+        let local = base.with { $0.sectionId = "s"; $0.order = "b" }
+        #expect(merge(local: local, theirs: base.with { $0.order = "c" }, queued: [queued("sectionId")]).task.order == "b")
+        #expect(merge(local: base, theirs: base.with { $0.order = "c" }, queued: [queued("content")]).task.order == "c")
     }
 }
 

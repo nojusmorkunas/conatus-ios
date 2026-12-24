@@ -32,7 +32,7 @@ struct CompactLayout: View {
                 .navigationDestination(for: Page.self) { page in
                     Group {
                         switch page {
-                        case .project, .label: ListPage(page: page)
+                        case .project, .label, .filter: ListPage(page: page)
                         case .completed: CompletedList(rule: true)
                         case .trash: TrashList()
                         }
@@ -40,7 +40,7 @@ struct CompactLayout: View {
                     .modifier(LayoutChrome())
                 }
                 .navigationDestination(for: String.self) { _ in
-                    SearchPage { open(.project($0)) } onLabel: { path.append(Page.label($0)) }
+                    SearchPage(onOpen: open)
                         .modifier(LayoutChrome())
                 }
         }
@@ -122,6 +122,12 @@ struct CompactLayout: View {
         .padding(.trailing, 8)
     }
 
+    /// Off in a project the user can only look at.
+    private var canAdd: Bool {
+        if case let .project(id) = tab { return lookups?.project(id)?.access.canEdit != false }
+        return true
+    }
+
     /// The project on screen, else the Inbox (or what the task's text names).
     private var addTarget: QuickAddTarget {
         if case let .project(id) = tab, lookups?.project(id) != nil {
@@ -157,7 +163,7 @@ struct CompactLayout: View {
                 }
                 Button { jumping = true } label: { Image(systemName: "list.bullet").frame(width: 48, height: 48) }
                     .accessibilityLabel("All lists")
-                addButton
+                if canAdd { addButton }
             }
             .foregroundStyle(Palette.onSurface)
         }
@@ -188,7 +194,7 @@ struct CompactLayout: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// Every list at once: projects, labels and the views, for lists that are far along the strip.
+    /// Every list at once: projects, labels, filters and the views, for lists that are far along the strip.
     private var jumpSheet: some View {
         NavigationStack {
             ProjectDirectory { page in
@@ -206,7 +212,7 @@ struct CompactLayout: View {
 
     // MARK: Navigation
 
-    /// A project is a tab; a label, Completed and Trash are pages pushed over the tabs.
+    /// A project is a tab; a label, a filter, Completed and Trash are pages pushed over the tabs.
     private func open(_ page: Page) {
         switch page {
         case let .project(id):
@@ -233,14 +239,13 @@ struct CompactLayout: View {
 
 /// Search as a page of its own, for the layouts without a search tab.
 struct SearchPage: View {
-    let onProject: (String) -> Void
-    let onLabel: (String) -> Void
+    let onOpen: (Page) -> Void
     @State private var query = ""
 
     var body: some View {
-        SearchResults(query: query, onProject: onProject, onLabel: onLabel)
+        SearchResults(query: query, onOpen: onOpen)
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, projects and labels")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: searchPrompt)
     }
 }

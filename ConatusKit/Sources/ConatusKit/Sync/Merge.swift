@@ -8,7 +8,7 @@ import Foundation
 public enum TaskFieldError: Error { case unknown(String) }
 
 public extension TaskEntity {
-    /// A task field by its name in the API, as JSON. Labels compare as a set.
+    /// A task field by its name in the API, as JSON. Labels and blockers compare as sets.
     func field(_ name: String) -> JSON {
         switch name {
         case "content": .string(content)
@@ -19,6 +19,8 @@ public extension TaskEntity {
         case "deadlineDate": JSON(deadlineDate)
         case "durationMinutes": JSON(durationMinutes)
         case "recurrence": JSON(recurrence)
+        case "recurrenceEndDate": JSON(recurrenceEndDate)
+        case "blockedBy": .array(blockedBy.sorted().map(JSON.string))
         case "labelIds": .array(labelIds.sorted().map(JSON.string))
         case "completed": .bool(isCompleted)
         case "projectId": .string(projectId)
@@ -40,6 +42,8 @@ public extension TaskEntity {
         case "deadlineDate": task.deadlineDate = text
         case "durationMinutes": task.durationMinutes = value.intValue
         case "recurrence": task.recurrence = text
+        case "recurrenceEndDate": task.recurrenceEndDate = text
+        case "blockedBy": task.blockedBy = value.arrayValue?.compactMap(\.stringValue) ?? blockedBy
         case "labelIds": task.labelIds = value.arrayValue?.compactMap(\.stringValue) ?? labelIds
         case "completed":
             let done = value.boolValue ?? isCompleted
@@ -72,17 +76,26 @@ public struct Merged: Equatable, Sendable {
 public func merge(local: TaskEntity, theirs: TaskEntity, queued: [PendingChange]) -> Merged {
     // A field changed twice on the phone is compared against what it was before the first change.
     var bases = JSONObject()
+    // The dates a repeating task passes through as its queued completions reach the server one by one.
+    var occurrences: Set<String> = []
     for change in queued.sorted(by: { $0.seq < $1.seq }) {
-        for entry in JSONObject.parse(change.base) where !bases.contains(entry.key) { bases[entry.key] = entry.value }
+        let base = JSONObject.parse(change.base)
+        for entry in base where !bases.contains(entry.key) { bases[entry.key] = entry.value }
+        if !occurrences.isEmpty, let date = base["dueDate"]?.stringValue { occurrences.insert(date) }
+        if change.kind == .complete, let date = JSONObject.parse(change.body)["occurrence"]?.stringValue { occurrences.insert(date) }
     }
     var conflicts = JSONObject()
     var task = theirs
     for (name, base) in bases {
         let ours = local.field(name)
         let other = theirs.field(name)
-        if other != base && other != ours { conflicts[name] = other }
+        let passing = name == "dueDate" && other.stringValue.map(occurrences.contains) == true
+        if other != base && other != ours && !passing { conflicts[name] = other }
         // The phone's value stays on screen, conflicting or not, until the user decides.
         task = task.withField(name, ours)
     }
+    if bases.contains("dueDate") || bases.contains("recurrence") { task.recurrenceDay = local.recurrenceDay }
+    // A task moved here keeps its new place among its siblings until the move has gone out.
+    if bases.contains("sectionId") || bases.contains("parentId") || bases.contains("projectId") { task.order = local.order }
     return Merged(task: task, conflicts: conflicts)
 }

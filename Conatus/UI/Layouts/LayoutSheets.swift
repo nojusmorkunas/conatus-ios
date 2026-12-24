@@ -34,8 +34,11 @@ struct LayoutSheets: ViewModifier {
                 case .changes: ChangesSheet()
                 case .newProject: ProjectEditor(projectId: nil) { onOpenPage(.project($0.id)) }
                 case .newLabel: LabelEditor(labelId: nil)
+                case .newFilter: FilterEditor(filterId: nil)
                 case let .editProject(id): ProjectEditor(projectId: id)
                 case let .editLabel(id): LabelEditor(labelId: id)
+                case let .editFilter(id): FilterEditor(filterId: id)
+                case let .members(id): MembersSheet(projectId: id)
                 case .archivedProjects: ArchivedProjectsSheet()
                 case let .projectComments(id): ProjectCommentsSheet(projectId: id)
                 }

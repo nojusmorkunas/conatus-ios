@@ -31,5 +31,8 @@ public func groupToday(_ tasks: [TaskEntity], today: LocalDate, keep: Set<String
 /// Today in the user's Conatus time zone, which can differ from the phone's. An unknown or
 /// missing zone falls back to the phone's.
 public func todayIn(_ timezone: String?, now: Date = Date()) -> LocalDate {
-    LocalDate.today(in: timezone.flatMap(TimeZone.init(identifier:)) ?? .current, now: now)
+    LocalDate.today(in: zoneOf(timezone), now: now)
 }
+
+/// The account's time zone, or the phone's when there's none or iOS doesn't know it.
+public func zoneOf(_ timezone: String?) -> TimeZone { timezone.flatMap(TimeZone.init(identifier:)) ?? .current }

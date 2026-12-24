@@ -24,7 +24,7 @@ public struct ContextDTO: Decodable, Sendable {
     public var user: UserDTO
 }
 
-/// [weekStart] is 0 for Sunday to 6 for Saturday. [dateFormat] is yyyy-MM-dd, MM/dd/yyyy, dd/MM/yyyy or dd.MM.yyyy.
+/// [weekStart] is 0 for Sunday to 6 for Saturday. [dateFormat] is yyyy-MM-dd, MM/dd/yyyy, dd/MM/yyyy, dd.MM.yyyy or dd MMM yyyy.
 public struct UserDTO: Decodable, Sendable {
     public var id: String
     public var username: String
@@ -73,12 +73,49 @@ public struct ReminderDTO: Decodable, Sendable, Equatable {
     public var id: String
     public var taskId: String
     public var remindAt: String
+    /// Set on one that keeps its distance to the task's date. Older servers don't have those.
+    public var offsetMinutes: Int?
 
-    public init(id: String, taskId: String, remindAt: String) {
+    public init(id: String, taskId: String, remindAt: String, offsetMinutes: Int? = nil) {
         self.id = id
         self.taskId = taskId
         self.remindAt = remindAt
+        self.offsetMinutes = offsetMinutes
     }
+}
+
+/// A saved filter: a [query] in the language of Domain/Filter.swift.
+public struct FilterDTO: Decodable, Sendable {
+    public var id: String
+    public var name: String
+    public var query: String
+    public var isFavorite: Bool?
+    public var order: String?
+
+    public func toEntity() -> FilterEntity {
+        FilterEntity(id: id, name: name, query: query, isFavorite: isFavorite ?? false, order: order ?? "")
+    }
+}
+
+/// A file on a task. [size] is in bytes, [userId] who added it.
+public struct AttachmentDTO: Decodable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var filename: String
+    public var contentType: String?
+    public var size: Int64?
+    public var userId: String?
+}
+
+public struct MembersDTO: Decodable, Sendable {
+    public var owner: MemberDTO
+    public var collaborators: [MemberDTO]
+}
+
+/// The owner comes without a [role].
+public struct MemberDTO: Decodable, Sendable {
+    public var userId: String
+    public var username: String
+    public var role: String?
 }
 
 public struct TaskPageDTO: Decodable, Sendable {
@@ -118,8 +155,12 @@ public struct TaskDTO: Decodable, Sendable, Equatable {
     public var updatedAt: String
     public var labels: [LabelRefDTO]
     public var commentCount: Int
+    public var recurrenceDay: Int?
+    public var blockedBy: [String]
+    public var assigneeId: String?
 
     enum CodingKeys: String, CodingKey {
+        case recurrenceDay, blockedBy, assigneeId
         case id, projectId, sectionId, parentId, content, description, priority, dueDate, dueTime, deadlineDate, recurrence
         case durationMinutes, isCompleted, completedAt, deletedAt, recurrenceEndDate, order, updatedAt, labels, commentCount
     }
@@ -128,7 +169,8 @@ public struct TaskDTO: Decodable, Sendable, Equatable {
         id: String, projectId: String, sectionId: String? = nil, parentId: String? = nil, content: String, description: String? = nil,
         priority: Int = 4, dueDate: String? = nil, dueTime: String? = nil, deadlineDate: String? = nil, recurrence: String? = nil,
         durationMinutes: Int? = nil, isCompleted: Bool = false, completedAt: String? = nil, deletedAt: String? = nil,
-        recurrenceEndDate: String? = nil, order: String = "", updatedAt: String, labels: [LabelRefDTO] = [], commentCount: Int = 0
+        recurrenceEndDate: String? = nil, order: String = "", updatedAt: String, labels: [LabelRefDTO] = [], commentCount: Int = 0,
+        recurrenceDay: Int? = nil, blockedBy: [String] = [], assigneeId: String? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -150,6 +192,9 @@ public struct TaskDTO: Decodable, Sendable, Equatable {
         self.updatedAt = updatedAt
         self.labels = labels
         self.commentCount = commentCount
+        self.recurrenceDay = recurrenceDay
+        self.blockedBy = blockedBy
+        self.assigneeId = assigneeId
     }
 
     public init(from decoder: Decoder) throws {
@@ -174,7 +219,10 @@ public struct TaskDTO: Decodable, Sendable, Equatable {
             order: try c.value(.order, default: ""),
             updatedAt: try c.decode(String.self, forKey: .updatedAt),
             labels: try c.value(.labels, default: []),
-            commentCount: try c.value(.commentCount, default: 0)
+            commentCount: try c.value(.commentCount, default: 0),
+            recurrenceDay: try c.decodeIfPresent(Int.self, forKey: .recurrenceDay),
+            blockedBy: try c.value(.blockedBy, default: []),
+            assigneeId: try c.decodeIfPresent(String.self, forKey: .assigneeId)
         )
     }
 
@@ -184,7 +232,7 @@ public struct TaskDTO: Decodable, Sendable, Equatable {
             priority: priority, dueDate: dueDate, dueTime: dueTime, deadlineDate: deadlineDate, recurrence: recurrence,
             durationMinutes: durationMinutes, isCompleted: isCompleted, order: order, updatedAt: updatedAt,
             labelIds: labels.map(\.id), commentCount: commentCount, completedAt: completedAt, deletedAt: deletedAt,
-            recurrenceEndDate: recurrenceEndDate
+            recurrenceEndDate: recurrenceEndDate, recurrenceDay: recurrenceDay, blockedBy: blockedBy, assigneeId: assigneeId
         )
     }
 
@@ -206,8 +254,10 @@ public struct ProjectDTO: Decodable, Sendable {
     public var shared: Bool
     public var isArchived: Bool
     public var icon: String?
+    /// "owner", "editor", "commenter" or "viewer". Older servers don't say.
+    public var role: String?
 
-    enum CodingKeys: String, CodingKey { case id, parentId, name, color, isFavorite, isInbox, order, shared, isArchived, icon }
+    enum CodingKeys: String, CodingKey { case id, parentId, name, color, isFavorite, isInbox, order, shared, isArchived, icon, role }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -221,10 +271,11 @@ public struct ProjectDTO: Decodable, Sendable {
         shared = try c.value(.shared, default: false)
         isArchived = try c.value(.isArchived, default: false)
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        role = try c.decodeIfPresent(String.self, forKey: .role)
     }
 
     public func toEntity() -> ProjectEntity {
-        ProjectEntity(id: id, parentId: parentId, name: name, color: color, isFavorite: isFavorite, isInbox: isInbox, order: order, shared: shared, isArchived: isArchived, icon: icon)
+        ProjectEntity(id: id, parentId: parentId, name: name, color: color, isFavorite: isFavorite, isInbox: isInbox, order: order, shared: shared, isArchived: isArchived, icon: icon, role: role)
     }
 }
 

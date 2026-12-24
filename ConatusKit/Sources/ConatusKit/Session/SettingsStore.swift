@@ -145,7 +145,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let name = "name"
         static let timezone = "timezone"
         static let notice = "signed_out_notice"
-        static let tasksUpdatedSince = "tasks_updated_since_v1"
+        static let tasksUpdatedSince = "tasks_updated_since_v2"
         static let lastSyncAt = "last_sync_at"
         static let pkceVerifier = "pkce_verifier"
         static let layout = "layout"

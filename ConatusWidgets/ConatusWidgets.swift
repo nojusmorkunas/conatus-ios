@@ -140,6 +140,7 @@ struct TodayWidgetView: View {
 }
 
 /// A task in the widget, on one line: its checkbox completes it in place, the rest opens it in the app.
+/// One the user can only look at has a checkbox that does nothing.
 struct WidgetRow: View {
     let row: TaskRow
     let today: LocalDate
@@ -148,14 +149,17 @@ struct WidgetRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(intent: CompleteTaskIntent(taskId: row.id)) {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Palette.priority(row.priority), lineWidth: 1.8)
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
+            let box = RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(Palette.priority(row.priority), lineWidth: 1.8)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+            if row.canEdit {
+                Button(intent: CompleteTaskIntent(taskId: row.id)) { box }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Complete \(row.title)")
+            } else {
+                box.accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Complete \(row.title)")
             Link(destination: AppLink.task(row.id).url) {
                 HStack(spacing: 6) {
                     Text(row.title)

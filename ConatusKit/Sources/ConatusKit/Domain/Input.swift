@@ -8,6 +8,7 @@ public enum MaxLength {
     public static let description = 2000
     public static let comment = 2000
     public static let name = 120
+    public static let filter = 500
 }
 
 /// Why [text] is too long to save, or nil when it fits. The server counts JavaScript string length, so this counts UTF-16 units.

@@ -32,7 +32,8 @@ struct CompactRowView: View {
     let today: LocalDate
     var depth = 0
     var selected = false
-    var onToggle: (Bool) -> Void
+    /// Nil for a task the user can only look at.
+    var onToggle: ((Bool) -> Void)?
 
     @Environment(\.datePrefs) private var datePrefs
 
@@ -48,6 +49,7 @@ struct CompactRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 if row.sync != .synced { Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.error) }
+                if row.blocked != nil { Image(systemName: "hourglass").foregroundStyle(Palette.muted) }
                 if row.subtasksTotal > 0 {
                     Label("\(row.subtasksDone)/\(row.subtasksTotal)", systemImage: "checklist")
                         .labelStyle(.titleAndIcon)
@@ -88,7 +90,8 @@ struct WebRowView: View {
     var showProject = true
     var depth = 0
     var selected = false
-    var onToggle: (Bool) -> Void
+    /// Nil for a task the user can only look at.
+    var onToggle: ((Bool) -> Void)?
     var menu: () -> AnyView
 
     @Environment(\.datePrefs) private var datePrefs
@@ -126,7 +129,8 @@ struct WebRowView: View {
 }
 
 /// Compact's details, opened in place under the row: the description, each property as a label
-/// and value that opens its editor, sub-tasks, and the actions.
+/// and value that opens its editor, sub-tasks, and the actions. For someone who can't edit the task,
+/// what's set, to read.
 struct InlineTaskDetails: View {
     let taskId: String
     var keepCompleted = false
@@ -149,39 +153,59 @@ struct InlineTaskDetails: View {
                     Text(linkified(row.description)).textStyle(.bodySmall).foregroundStyle(Palette.onSurfaceVariant).tint(Palette.primary)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    field("Date", row.due.map { dueLabel($0, today: today, format: model.datePrefs.format) } ?? "No date", color: row.due.map { DueText.color($0, today: today) }, .date)
-                    field("Time", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) } ?? "No time", .time)
-                    field("Repeats", task.recurrence.map(repeatLabel) ?? "Doesn't repeat", .repeats)
-                    field("Deadline", row.deadline.map { deadlineLabel($0, today: today, format: model.datePrefs.format) } ?? "No deadline", .deadline)
-                    Menu {
-                        ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
-                            Button(durationLabel(minutes)) { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(minutes))) }
-                        }
-                        Button("No duration") { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(nil))) }
-                    } label: {
-                        fieldRow("Duration", row.minutes.map(durationLabel) ?? "No duration")
+                    let format = model.datePrefs.format
+                    let date = { (value: LocalDate?) in value.map { dueLabel($0, today: today, format: format) } }
+                    field("Date", date(row.due), "No date", row, .date, color: row.due.map { DueText.color($0, today: today) })
+                    field("Time", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) }, "No time", row, .time)
+                    field("Repeats", task.recurrence.map(repeatLabel), "Doesn't repeat", row, .repeats)
+                    // An end is only something a repeat has.
+                    if task.recurrence != nil {
+                        field("Ends", date(task.recurrenceEndDate.flatMap(LocalDate.init(iso:))), "No end date", row, .end)
                     }
-                    .buttonStyle(.plain)
-                    Menu {
-                        Picker("Priority", selection: Binding(get: { row.priority }, set: { TaskActions(model).edit(taskId, TaskEdit(priority: $0)) })) {
-                            ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
+                    field("Deadline", row.deadline.map { deadlineLabel($0, today: today, format: format) }, "No deadline", row, .deadline)
+                    if row.canEdit {
+                        Menu {
+                            ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
+                                Button(durationLabel(minutes)) { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(minutes))) }
+                            }
+                            Button("No duration") { TaskActions(model).edit(taskId, TaskEdit(durationMinutes: .init(nil))) }
+                        } label: {
+                            fieldRow("Duration", row.minutes.map(durationLabel) ?? "No duration")
                         }
-                    } label: {
-                        fieldRow("Priority", "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
+                        .buttonStyle(.plain)
+                    } else if let minutes = row.minutes {
+                        fieldRow("Duration", durationLabel(minutes))
                     }
-                    .buttonStyle(.plain)
-                    field("Labels", row.labels.isEmpty ? "No labels" : row.labels.map(\.name).joined(separator: ", "), .labels)
-                    field("Project", row.project?.name ?? "", .move)
+                    let priority = fieldRow("Priority", "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
+                    if row.canEdit {
+                        Menu {
+                            Picker("Priority", selection: Binding(get: { row.priority }, set: { TaskActions(model).edit(taskId, TaskEdit(priority: $0)) })) {
+                                ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
+                            }
+                        } label: { priority }
+                        .buttonStyle(.plain)
+                    } else {
+                        priority
+                    }
+                    field("Labels", row.labels.isEmpty ? nil : row.labels.map(\.name).joined(separator: ", "), "No labels", row, .labels)
+                    field("Project", row.project?.name ?? "", "", row, .move)
                     if !sections.isEmpty {
-                        field("Section", sections.first { $0.id == task.sectionId }?.name ?? "No section", .move)
+                        field("Section", sections.first { $0.id == task.sectionId }?.name, "No section", row, .move)
                     }
-                    field("Reminders", remindersSummary(detail.reminders, format: model.datePrefs.format) ?? "No reminders", .reminders)
+                    let blockers = detail.openBlockers
+                    field("Blocked by", blockers.isEmpty ? nil : taskNames(blockers), "Nothing", row, .blockers)
+                    if !detail.blocks.isEmpty { fieldRow("Blocks", taskNames(detail.blocks)) }
+                    // Reminders are everyone's own, whatever they may do in the project.
+                    Button { editor = .reminders } label: {
+                        fieldRow("Reminders", remindersSummary(detail.reminders, format: format, hasTime: task.dueTime != nil) ?? "No reminders")
+                    }
+                    .buttonStyle(.plain)
                 }
                 ForEach(detail.subtasks) { sub in
                     HStack(spacing: 0) {
-                        TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title) { on in
+                        TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title, onToggle: sub.canEdit ? { on in
                             if on { TaskActions(model).complete(sub.id) } else { TaskActions(model).reopen(sub.id) }
-                        }
+                        } : nil)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(sub.title).textStyle(.bodySmall).foregroundStyle(sub.done ? Palette.muted : Palette.onSurface)
                             TaskMeta(row: sub, today: today)
@@ -189,18 +213,22 @@ struct InlineTaskDetails: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    small(row.done ? "Reopen" : "Complete", symbol: row.done ? "arrow.uturn.backward" : "checkmark") {
-                        if row.done { TaskActions(model).reopen(taskId) } else { TaskActions(model).complete(taskId, keep: keepCompleted); inline.expanded = nil }
-                    }
-                    small("Reschedule", symbol: "calendar") { router.open(.reschedule([taskId])) }
-                    small("Move", symbol: "folder") { editor = .move }
-                    if task.parentId == nil {
-                        small("Add sub-task", symbol: "plus") { addingSubtask = true }
+                    if row.canEdit {
+                        small(row.done ? "Reopen" : "Complete", symbol: row.done ? "arrow.uturn.backward" : "checkmark") {
+                            if row.done { TaskActions(model).reopen(taskId) } else { TaskActions(model).complete(taskId, keep: keepCompleted); inline.expanded = nil }
+                        }
+                        small("Reschedule", symbol: "calendar") { router.open(.reschedule([taskId])) }
+                        small("Move", symbol: "folder") { editor = .move }
+                        if task.parentId == nil {
+                            small("Add sub-task", symbol: "plus") { addingSubtask = true }
+                        }
                     }
                     small("Details", symbol: "arrow.up.left.and.arrow.down.right") { router.open(.task(taskId)) }
-                    small("Delete", symbol: "trash", tint: Palette.error) {
-                        TaskActions(model).delete(taskId)
-                        inline.expanded = nil
+                    if row.canEdit {
+                        small("Delete", symbol: "trash", tint: Palette.error) {
+                            TaskActions(model).delete(taskId)
+                            inline.expanded = nil
+                        }
                     }
                 }
                 .padding(.top, 4)
@@ -220,11 +248,13 @@ struct InlineTaskDetails: View {
         }
     }
 
-    private func field(_ label: String, _ value: String, color: Color? = nil, _ editor: TaskEditor) -> some View {
-        Button { self.editor = editor } label: {
+    /// A property's [value], or what it says without one. Who can't edit the task only sees what's set.
+    @ViewBuilder private func field(_ label: String, _ value: String?, _ none: String, _ row: TaskRow, _ editor: TaskEditor, color: Color? = nil) -> some View {
+        if row.canEdit {
+            Button { self.editor = editor } label: { fieldRow(label, value ?? none, color: color) }.buttonStyle(.plain)
+        } else if let value {
             fieldRow(label, value, color: color)
         }
-        .buttonStyle(.plain)
     }
 
     private func fieldRow(_ label: String, _ value: String, color: Color? = nil) -> some View {

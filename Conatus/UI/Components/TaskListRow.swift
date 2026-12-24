@@ -18,8 +18,11 @@ enum LayoutSheet: Identifiable, Hashable {
     case changes
     case newProject
     case newLabel
+    case newFilter
     case editProject(String)
     case editLabel(String)
+    case editFilter(String)
+    case members(String)
     case archivedProjects
     case projectComments(String)
 
@@ -33,20 +36,32 @@ enum LayoutSheet: Identifiable, Hashable {
         case .changes: "changes"
         case .newProject: "new-project"
         case .newLabel: "new-label"
+        case .newFilter: "new-filter"
         case let .editProject(id): "edit-project-\(id)"
         case let .editLabel(id): "edit-label-\(id)"
+        case let .editFilter(id): "edit-filter-\(id)"
+        case let .members(id): "members-\(id)"
         case .archivedProjects: "archived"
         case let .projectComments(id): "comments-\(id)"
         }
     }
 }
 
-/// A pushed page: a project, a label, Completed or Trash.
+/// A pushed page: a project, a label, a filter, Completed or Trash.
 enum Page: Hashable {
     case project(String)
     case label(String)
+    case filter(String)
     case completed
     case trash
+
+    /// The id of the project, label or filter.
+    var listId: String? {
+        switch self {
+        case let .project(id), let .label(id), let .filter(id): id
+        case .completed, .trash: nil
+        }
+    }
 }
 
 /// The layout's sheet and navigation, shared by everything in it.
@@ -82,6 +97,7 @@ final class Router {
 
 /// A task row in a List, with what every layout's Comfortable-style list does: tap to open,
 /// swipe right to complete and left to reschedule, long press for a menu that starts selecting.
+/// A task the user can't edit only opens.
 struct TaskListRow: View {
     let row: TaskRow
     let today: LocalDate
@@ -101,12 +117,13 @@ struct TaskListRow: View {
         let actions = TaskActions(model)
         let selecting = model.selection.active
         let canDrag = draggable && !selecting
+        let editable = row.canEdit
         let toggle: (Bool) -> Void = { on in if on { actions.complete(row.id, keep: keepCompleted) } else { actions.reopen(row.id) } }
-        content(toggle: toggle)
+        content(toggle: editable ? toggle : nil)
             .background(Palette.background)
             .onTapGesture {
                 if selecting {
-                    if !row.done { model.selection.toggle(row.id) }
+                    if !row.done && editable { model.selection.toggle(row.id) }
                 } else if style == .compact, let inline {
                     inline.toggle(row.id)
                 } else {
@@ -114,32 +131,34 @@ struct TaskListRow: View {
                 }
             }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                if !row.done && !selecting {
+                if editable && !row.done && !selecting {
                     Button { actions.complete(row.id, keep: keepCompleted) } label: { Label("Complete", systemImage: "checkmark") }
                         .tint(Palette.today)
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if !selecting && !row.done {
+                if editable && !selecting && !row.done {
                     Button { router.open(.reschedule([row.id])) } label: { Label("Reschedule", systemImage: "calendar") }
                         .tint(Palette.tomorrow)
                 }
             }
             // A context menu stops the list from starting a drag, so a row that can be dragged has
             // none. As on Android, its long press belongs to the drag, and selects when let go in place.
-            .contextMenu { if !canDrag { menuItems } }
+            .contextMenu { if !canDrag && editable { menuItems } }
             .gesture(LetGoInPlace(enabled: canDrag) { if !row.done { model.selection.select(row.id) } })
-            .accessibilityAction(named: "Select") { if !row.done { model.selection.select(row.id) } }
-            .accessibilityAction(named: row.done ? "Reopen" : "Complete") {
-                if row.done { actions.reopen(row.id) } else { actions.complete(row.id) }
+            .accessibilityActions {
+                if editable {
+                    if !row.done { Button("Select") { model.selection.select(row.id) } }
+                    Button(row.done ? "Reopen" : "Complete") { if row.done { actions.reopen(row.id) } else { actions.complete(row.id) } }
+                    Button("Reschedule") { router.open(.reschedule([row.id])) }
+                }
             }
-            .accessibilityAction(named: "Reschedule") { router.open(.reschedule([row.id])) }
             .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0))
             .listRowSeparator(.hidden)
             .listRowBackground(Palette.background)
     }
 
-    @ViewBuilder private func content(toggle: @escaping (Bool) -> Void) -> some View {
+    @ViewBuilder private func content(toggle: ((Bool) -> Void)?) -> some View {
         let selected = model.selection.contains(row.id)
         switch style {
         case .comfortable:
@@ -153,7 +172,8 @@ struct TaskListRow: View {
             }
         case .web:
             WebRowView(row: row, today: today, showProject: showProject, depth: depth, selected: selected, onToggle: toggle) {
-                AnyView(
+                guard row.canEdit else { return AnyView(EmptyView()) }
+                return AnyView(
                     Menu { menuItems } label: {
                         Image(systemName: "ellipsis").foregroundStyle(Palette.onSurfaceVariant).frame(width: 40, height: 40)
                     }

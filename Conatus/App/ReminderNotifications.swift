@@ -12,6 +12,8 @@ import UserNotifications
 /// and Snooze act on them from the notification.
 nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotificationCenterDelegate {
     static let category = "reminder"
+    /// For a task the user can only look at: a reminder of their own, without Complete.
+    private static let readOnlyCategory = "reminder-read-only"
     static let completeAction = "complete"
     static let snoozeAction = "snooze"
     static let snoozeMinutes = 15
@@ -39,7 +41,10 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
     func registerCategories() {
         let complete = UNNotificationAction(identifier: Self.completeAction, title: "Complete", options: [])
         let snooze = UNNotificationAction(identifier: Self.snoozeAction, title: "Snooze \(Self.snoozeMinutes) min", options: [])
-        center.setNotificationCategories([UNNotificationCategory(identifier: Self.category, actions: [complete, snooze], intentIdentifiers: [])])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.category, actions: [complete, snooze], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.readOnlyCategory, actions: [snooze], intentIdentifiers: []),
+        ])
         center.delegate = self
     }
 
@@ -77,13 +82,13 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
         defer { hold.end() }
         await catchUp()
         let now = nowMillis()
-        let wanted: [(ReminderEntity, TaskEntity, String?)]
+        let wanted: [(ReminderEntity, TaskEntity, ProjectEntity?)]
         if await notificationsAllowed(), store.notificationsOn, !store.pushCoversReminders {
             do {
-                wanted = try await db.read { db -> [(ReminderEntity, TaskEntity, String?)] in
+                wanted = try await db.read { db -> [(ReminderEntity, TaskEntity, ProjectEntity?)] in
                     try db.reminders.upcoming(limit: Self.limit + 20).filter { $0.remindAt > now }.prefix(Self.limit).compactMap { reminder in
                         guard let task = try db.tasks.get(reminder.taskId) else { return nil }
-                        return (reminder, task, try db.projects.get(task.projectId).flatMap { $0.isInbox ? nil : $0.name })
+                        return (reminder, task, try db.projects.get(task.projectId))
                     }
                 }
             } catch {
@@ -121,16 +126,16 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
     }
 
     private static func same(_ a: UNNotificationContent, _ b: UNNotificationContent) -> Bool {
-        a.title == b.title && a.body == b.body && a.threadIdentifier == b.threadIdentifier
+        a.title == b.title && a.body == b.body && a.threadIdentifier == b.threadIdentifier && a.categoryIdentifier == b.categoryIdentifier
             && a.userInfo["dueDate"] as? String == b.userInfo["dueDate"] as? String
     }
 
-    private func content(_ reminder: ReminderEntity, _ task: TaskEntity, _ project: String?) -> UNMutableNotificationContent {
+    private func content(_ reminder: ReminderEntity, _ task: TaskEntity, _ project: ProjectEntity?) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = task.content
-        if let project { content.body = project }
+        if let project, !project.isInbox { content.body = project.name }
         content.sound = .default
-        content.categoryIdentifier = Self.category
+        content.categoryIdentifier = project?.access.canEdit == false ? Self.readOnlyCategory : Self.category
         // One thread per task, so a task's reminders stack and can be cleared together.
         content.threadIdentifier = task.id
         var info = ["reminderId": reminder.id, "taskId": task.id]
@@ -160,9 +165,9 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
             // the rest show now, unless it's long past.
             if alreadyShown { continue }
             if now - reminder.remindAt > 24 * 3_600_000 { continue }
-            guard let (task, project) = try? await db.read({ db -> (TaskEntity, String?)? in
+            guard let (task, project) = try? await db.read({ db -> (TaskEntity, ProjectEntity?)? in
                 guard let task = try db.tasks.get(reminder.taskId) else { return nil }
-                return (task, try db.projects.get(task.projectId).flatMap { $0.isInbox ? nil : $0.name })
+                return (task, try db.projects.get(task.projectId))
             }) else { continue }
             let request = UNNotificationRequest(identifier: "late-" + reminder.id, content: content(reminder, task, project), trigger: nil)
             try? await center.add(request)
@@ -239,7 +244,7 @@ nonisolated final class ReminderNotifications: NSObject, Sendable, UNUserNotific
             if let reminderId, let reminder = try? await db.read({ try $0.reminders.get(reminderId) }) {
                 try? await notes.snooze(reminder, at: at)
             } else {
-                try? await notes.addReminder(taskId: taskId, at: at)
+                try? await notes.addReminder(taskId: taskId, .at(at))
             }
             await reschedule()
         default:

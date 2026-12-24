@@ -62,7 +62,7 @@ public final class ConatusDatabase: Sendable {
     /// Forgets everything, at sign-out.
     public func clearAllTables() async throws {
         try await write { db in
-            for table in ["tasks", "projects", "sections", "labels", "pending_changes", "conflicts", "comments", "reminders", "renamed_ids"] {
+            for table in ["tasks", "projects", "sections", "labels", "pending_changes", "conflicts", "comments", "reminders", "filters", "renamed_ids"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }
@@ -126,25 +126,41 @@ public final class ConatusDatabase: Sendable {
                 CREATE INDEX index_renamed_ids_serverId ON renamed_ids(serverId);
                 """)
         }
+        migrator.registerMigration("v3") { db in
+            try db.execute(sql: """
+                ALTER TABLE tasks ADD COLUMN recurrenceDay INTEGER;
+                ALTER TABLE tasks ADD COLUMN blockedBy TEXT NOT NULL DEFAULT '';
+                ALTER TABLE tasks ADD COLUMN assigneeId TEXT;
+                ALTER TABLE projects ADD COLUMN role TEXT;
+                ALTER TABLE pending_changes ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE reminders ADD COLUMN offsetMinutes INTEGER;
+                CREATE TABLE filters (
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, isFavorite INTEGER NOT NULL,
+                    "order" TEXT NOT NULL
+                );
+                """)
+        }
         return migrator
     }
 }
 
 // MARK: Records
 
+/// Server ids are UUIDs, so a comma can't appear inside one.
+private func ids(_ text: String) -> [String] { text.isEmpty ? [] : text.components(separatedBy: ",") }
+
 extension TaskEntity: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "tasks"
 
     public init(row: Row) {
-        let labels: String = row["labelIds"]
         self.init(
             id: row["id"], projectId: row["projectId"], sectionId: row["sectionId"], parentId: row["parentId"],
             content: row["content"], description: row["description"], priority: row["priority"],
             dueDate: row["dueDate"], dueTime: row["dueTime"], deadlineDate: row["deadlineDate"], recurrence: row["recurrence"],
             durationMinutes: row["durationMinutes"], isCompleted: row["isCompleted"], order: row["order"], updatedAt: row["updatedAt"],
-            // Server ids are UUIDs, so a comma can't appear inside one.
-            labelIds: labels.isEmpty ? [] : labels.components(separatedBy: ","), commentCount: row["commentCount"],
-            completedAt: row["completedAt"], deletedAt: row["deletedAt"], recurrenceEndDate: row["recurrenceEndDate"]
+            labelIds: ids(row["labelIds"]), commentCount: row["commentCount"],
+            completedAt: row["completedAt"], deletedAt: row["deletedAt"], recurrenceEndDate: row["recurrenceEndDate"],
+            recurrenceDay: row["recurrenceDay"], blockedBy: ids(row["blockedBy"]), assigneeId: row["assigneeId"]
         )
     }
 
@@ -169,6 +185,9 @@ extension TaskEntity: FetchableRecord, PersistableRecord {
         container["completedAt"] = completedAt
         container["deletedAt"] = deletedAt
         container["recurrenceEndDate"] = recurrenceEndDate
+        container["recurrenceDay"] = recurrenceDay
+        container["blockedBy"] = blockedBy.joined(separator: ",")
+        container["assigneeId"] = assigneeId
     }
 }
 
@@ -179,7 +198,7 @@ extension ProjectEntity: FetchableRecord, PersistableRecord {
         self.init(
             id: row["id"], parentId: row["parentId"], name: row["name"], color: row["color"], isFavorite: row["isFavorite"],
             isInbox: row["isInbox"], order: row["order"], shared: row["shared"], isArchived: row["isArchived"],
-            deletedAt: row["deletedAt"], icon: row["icon"]
+            deletedAt: row["deletedAt"], icon: row["icon"], role: row["role"]
         )
     }
 
@@ -195,6 +214,7 @@ extension ProjectEntity: FetchableRecord, PersistableRecord {
         container["isArchived"] = isArchived
         container["deletedAt"] = deletedAt
         container["icon"] = icon
+        container["role"] = role
     }
 }
 
@@ -230,6 +250,22 @@ extension LabelEntity: FetchableRecord, PersistableRecord {
     }
 }
 
+extension FilterEntity: FetchableRecord, PersistableRecord {
+    public static let databaseTableName = "filters"
+
+    public init(row: Row) {
+        self.init(id: row["id"], name: row["name"], query: row["query"], isFavorite: row["isFavorite"], order: row["order"])
+    }
+
+    public func encode(to container: inout PersistenceContainer) {
+        container["id"] = id
+        container["name"] = name
+        container["query"] = query
+        container["isFavorite"] = isFavorite
+        container["order"] = order
+    }
+}
+
 extension PendingChange: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "pending_changes"
 
@@ -237,7 +273,7 @@ extension PendingChange: FetchableRecord, PersistableRecord {
         self.init(
             seq: row["seq"], taskId: row["taskId"], kind: ChangeKind(rawValue: row["kind"]) ?? .update, body: row["body"],
             summary: row["summary"], idempotencyKey: row["idempotencyKey"], failure: row["failure"], createdAt: row["createdAt"],
-            base: row["base"], target: ChangeTarget(rawValue: row["target"]) ?? .task
+            base: row["base"], target: ChangeTarget(rawValue: row["target"]) ?? .task, attempted: row["attempted"]
         )
     }
 
@@ -253,6 +289,7 @@ extension PendingChange: FetchableRecord, PersistableRecord {
         container["createdAt"] = createdAt
         container["base"] = base
         container["target"] = target.rawValue
+        container["attempted"] = attempted
     }
 }
 
@@ -295,7 +332,10 @@ extension ReminderEntity: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "reminders"
 
     public init(row: Row) {
-        self.init(id: row["id"], taskId: row["taskId"], remindAt: row["remindAt"], notified: row["notified"], scheduledFor: row["scheduledFor"])
+        self.init(
+            id: row["id"], taskId: row["taskId"], remindAt: row["remindAt"], notified: row["notified"], scheduledFor: row["scheduledFor"],
+            offsetMinutes: row["offsetMinutes"]
+        )
     }
 
     public func encode(to container: inout PersistenceContainer) {
@@ -304,6 +344,7 @@ extension ReminderEntity: FetchableRecord, PersistableRecord {
         container["remindAt"] = remindAt
         container["notified"] = notified
         container["scheduledFor"] = scheduledFor
+        container["offsetMinutes"] = offsetMinutes
     }
 }
 
@@ -332,6 +373,7 @@ public extension Database {
     var conflicts: ConflictDao { ConflictDao(db: self) }
     var comments: CommentDao { CommentDao(db: self) }
     var reminders: ReminderDao { ReminderDao(db: self) }
+    var filters: FilterDao { FilterDao(db: self) }
     var renamedIds: RenamedIdDao { RenamedIdDao(db: self) }
 }
 
@@ -397,7 +439,7 @@ public struct TaskDao {
         try TaskEntity.fetchAll(db, sql: "SELECT * FROM tasks WHERE id LIKE 'local:%' AND deletedAt IS NULL AND id NOT IN (SELECT taskId FROM pending_changes)")
     }
 
-    /// Everything made on this phone before a server was connected: tasks, projects (but the Inbox), sections and labels.
+    /// Everything made on this phone before a server was connected: tasks, projects (but the Inbox), sections, labels and filters.
     public func unsentCount() throws -> Int {
         try Int.fetchOne(
             db,
@@ -406,6 +448,7 @@ public struct TaskDao {
                 + (SELECT COUNT(*) FROM projects WHERE isInbox = 0 AND id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes))
                 + (SELECT COUNT(*) FROM sections WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes))
                 + (SELECT COUNT(*) FROM labels WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes))
+                + (SELECT COUNT(*) FROM filters WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes))
                 """
         ) ?? 0
     }
@@ -451,6 +494,25 @@ public struct TaskDao {
 
     public func withLabel(_ labelId: String) throws -> [TaskEntity] {
         try TaskEntity.fetchAll(db, sql: "SELECT * FROM tasks WHERE labelIds LIKE '%' || ? || '%'", arguments: [labelId])
+    }
+
+    /// Ids are UUIDs, so a substring match is exact enough here too.
+    public func waitingFor(_ id: String) throws -> [TaskEntity] {
+        try TaskEntity.fetchAll(db, sql: "SELECT * FROM tasks WHERE blockedBy LIKE '%' || ? || '%'", arguments: [id])
+    }
+
+    /// What a filter looks at: every open task a list can show.
+    public func open() throws -> [TaskEntity] {
+        try TaskEntity.fetchAll(db, sql: "SELECT * FROM tasks WHERE isCompleted = 0 AND \(visible)")
+    }
+
+    /// Every task that waits for others, done or not.
+    public func withBlockers() throws -> [TaskEntity] {
+        try TaskEntity.fetchAll(db, sql: "SELECT * FROM tasks WHERE blockedBy != ''")
+    }
+
+    public func renameBlocker(_ old: String, _ new: String) throws {
+        try db.execute(sql: "UPDATE tasks SET blockedBy = REPLACE(blockedBy, ?, ?) WHERE blockedBy != ''", arguments: [old, new])
     }
 
     // Renaming an id everywhere, when the server creates something the phone made.
@@ -678,6 +740,10 @@ public struct PendingChangeDao {
         try db.execute(sql: "DELETE FROM pending_changes WHERE taskId = ? AND seq >= ?", arguments: [taskId, fromSeq])
     }
 
+    public func setAttempted(_ seq: Int64) throws {
+        try db.execute(sql: "UPDATE pending_changes SET attempted = 1 WHERE seq = ?", arguments: [seq])
+    }
+
     public func setFailure(_ seq: Int64, _ failure: String?) throws {
         try db.execute(sql: "UPDATE pending_changes SET failure = ? WHERE seq = ?", arguments: [failure, seq])
     }
@@ -827,5 +893,38 @@ public struct LabelDao {
 
     public func unsent() throws -> [LabelEntity] {
         try LabelEntity.fetchAll(db, sql: "SELECT * FROM labels WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes)")
+    }
+}
+
+public struct FilterDao {
+    let db: Database
+
+    public func upsert(_ filters: [FilterEntity]) throws {
+        for filter in filters { try filter.insert(db, onConflict: .replace) }
+    }
+
+    public func all() throws -> [FilterEntity] {
+        try FilterEntity.fetchAll(db, sql: "SELECT * FROM filters ORDER BY \"order\"")
+    }
+
+    public func get(_ id: String) throws -> FilterEntity? { try FilterEntity.fetchOne(db, key: id) }
+
+    public func delete(_ id: String) throws {
+        try db.execute(sql: "DELETE FROM filters WHERE id = ?", arguments: [id])
+    }
+
+    public func deleteOthers(keep: [String]) throws {
+        try db.execute(
+            sql: "DELETE FROM filters WHERE id NOT IN (\(placeholders(keep.count))) AND id NOT LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes)",
+            arguments: StatementArguments(keep)
+        )
+    }
+
+    public func renameId(_ old: String, _ new: String) throws {
+        try db.execute(sql: "UPDATE filters SET id = ? WHERE id = ?", arguments: [new, old])
+    }
+
+    public func unsent() throws -> [FilterEntity] {
+        try FilterEntity.fetchAll(db, sql: "SELECT * FROM filters WHERE id LIKE 'local:%' AND id NOT IN (SELECT taskId FROM pending_changes)")
     }
 }

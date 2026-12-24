@@ -29,7 +29,8 @@ struct QuickAddSheet: View {
     @State private var chipsHeight: CGFloat = 36
 
     private var context: QuickAddContext? {
-        lookups.map { QuickAddContext(projects: $0.projects.map(\.name), labels: $0.labels.map(\.name), today: model.today, dateFormat: model.datePrefs.format) }
+        // A sub-task stays in its parent's project, so a #name in it is only text.
+        lookups.map { QuickAddContext(projects: target.parentId == nil ? $0.projects.map(\.name) : [], labels: $0.labels.map(\.name), today: model.today, dateFormat: model.datePrefs.format) }
     }
 
     /// As tall as what's in it, with room for the bottom edge. iOS keeps it within the screen.
@@ -59,7 +60,8 @@ struct QuickAddSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Palette.sheet)
         .observing(model.db, id: 0, { db in
-            (projects: try RowLookups.fetch(db).projects, labels: try db.labels.all(), sections: try db.sections.open())
+            // A task can only go where the user may add one.
+            (projects: try RowLookups.fetch(db).projects.filter(\.access.canEdit), labels: try db.labels.all(), sections: try db.sections.open())
         }) { lookups = $0 }
         .onDisappear {
             if addedReminder { model.offerNotifications() }
@@ -75,8 +77,9 @@ struct QuickAddSheet: View {
         let place = picks.projectId ?? named?.id ?? home
         let section = picks.projectId != nil ? picks.sectionId : place == home ? target.sectionId : nil
         let draft = quickAddTask(parsed, picks: picks, labels: lookups.labels, today: context.today.iso, projectId: place, sectionId: section)
-        let typedReminder = parsed.reminderAt.flatMap { localTimeToMillis($0, zone: .current) }
-        let reminders = Self.reminders(typed: typedReminder, picked: picks.reminders)
+        let typedReminders = [parsed.reminderAt.flatMap { localTimeToMillis($0, zone: .current) }.map(ReminderPick.at), parsed.reminderOffset.map(ReminderPick.before)].compactMap { $0 }
+        // The typed ones and the picked ones, once each, as the details list shows them.
+        let reminders = (typedReminders + picks.reminders.filter { !typedReminders.contains($0) }).compactMap { $0.reminder(of: draft, zone: model.zone) }
         let problem = input.problem(context)
         let format = context.dateFormat
         let date = { (value: String?) in value.flatMap(LocalDate.init(iso:)).map { dueLabel($0, today: context.today, format: format) } }
@@ -134,7 +137,7 @@ struct QuickAddSheet: View {
                     }
                     let labelNames = lookups.labels.filter { draft.labelIds.contains($0.id) }.map(\.name).joined(separator: ", ")
                     QuickAddChip(symbol: "tag", value: labelNames.isEmpty ? nil : labelNames, name: "Labels") { editor = .labels }
-                    QuickAddChip(symbol: "alarm", value: remindersSummary(reminders, format: format), name: "Reminders") { editor = .reminders }
+                    QuickAddChip(symbol: "alarm", value: remindersSummary(reminders, format: format, hasTime: draft.dueTime != nil), name: "Reminders") { editor = .reminders }
                     QuickAddChip(symbol: "repeat", value: draft.recurrence.map(repeatLabel), name: "Repeats") { editor = .repeats }
                     QuickAddChip(symbol: "flag", value: date(draft.deadlineDate), name: "Deadline") { editor = .deadline }
                     Menu {
@@ -160,12 +163,12 @@ struct QuickAddSheet: View {
         }
         .padding(.top, 12)
         .sheet(item: $editor, onDismiss: { focusRequest += 1 }) { editor in
-            sheet(editor, draft: draft, reminders: reminders, typedReminder: typedReminder, context: context, labels: lookups.labels)
+            sheet(editor, draft: draft, reminders: reminders, typedReminders: typedReminders, context: context, labels: lookups.labels)
         }
     }
 
     @ViewBuilder private func sheet(
-        _ editor: QuickAddEditor, draft: TaskEntity, reminders: [ReminderEntity], typedReminder: Int64?, context: QuickAddContext, labels: [LabelEntity]
+        _ editor: QuickAddEditor, draft: TaskEntity, reminders: [ReminderEntity], typedReminders: [ReminderPick], context: QuickAddContext, labels: [LabelEntity]
     ) -> some View {
         let today = context.today
         switch editor {
@@ -206,10 +209,11 @@ struct QuickAddSheet: View {
         case .reminders:
             RemindersEditor(
                 task: draft, reminders: reminders,
-                onAdd: { at in input.pick(context, []) { if !$0.reminders.contains(at) { $0.reminders.append(at) } } },
+                onAdd: { pick in input.pick(context, []) { if !$0.reminders.contains(pick) { $0.reminders.append(pick) } } },
                 // The one the text asks for goes with its phrase.
                 onRemove: { reminder in
-                    input.pick(context, reminder.remindAt == typedReminder ? [.reminder] : []) { $0.reminders.removeAll { $0 == reminder.remindAt } }
+                    let pick = reminder.offsetMinutes.map(ReminderPick.before) ?? .at(reminder.remindAt)
+                    input.pick(context, typedReminders.contains(pick) ? [.reminder] : []) { $0.reminders.removeAll { $0 == pick } }
                 }
             )
         case .description:
@@ -220,13 +224,6 @@ struct QuickAddSheet: View {
     /// A choice from an editor: it takes the phrases that typed the same thing out of the text.
     private func pick(_ edit: TaskEdit, _ context: QuickAddContext) {
         input.pick(context, edit.kinds) { $0.edit = $0.edit.then(edit) }
-    }
-
-    /// The typed reminder and the picked ones, once each, as the details list shows them.
-    private static func reminders(typed: Int64?, picked: [Int64]) -> [ReminderEntity] {
-        var times: [Int64] = []
-        for at in [typed].compactMap({ $0 }) + picked where !times.contains(at) { times.append(at) }
-        return times.map { ReminderEntity(id: "quick-add-\($0)", taskId: "", remindAt: $0) }
     }
 
     private func add(reminders: [ReminderEntity]) {

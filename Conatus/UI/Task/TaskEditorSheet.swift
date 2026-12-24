@@ -35,6 +35,12 @@ struct TaskEditorSheet: View {
                     ? .init((try? firstOccurrence(rule!, today: today.iso)) ?? today.iso) : nil
                 edit(TaskEdit(dueDate: start, recurrence: .init(rule)))
             }
+        case .end:
+            DateEditor(title: "Ends", initial: task.recurrenceEndDate, clearTitle: "No end date") { date in
+                edit(TaskEdit(recurrenceEndDate: .init(date?.iso)))
+            }
+        case .blockers:
+            BlockersEditor(detail: detail)
         case .labels:
             LabelsEditor(labels: detail.labels, selected: Set(task.labelIds)) { ids in
                 // In the account's order, then any label just made in the picker, which the details don't know yet.

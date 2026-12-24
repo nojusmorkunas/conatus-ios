@@ -51,9 +51,9 @@ struct ComfortableLayout: View {
             }
             SwiftUI.Tab(value: Tab.search, role: .search) {
                 NavigationStack(path: path(.search)) {
-                    SearchResults(query: query, onProject: { open(.project($0), in: .search) }, onLabel: { open(.label($0), in: .search) })
+                    SearchResults(query: query) { open($0, in: .search) }
                         .navigationTitle("Search")
-                        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, projects and labels")
+                        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: searchPrompt)
                         .toolbar { settingsButton }
                         .navigationDestination(for: Page.self) { page($0).modifier(LayoutChrome()) }
                         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { addButton }
@@ -109,7 +109,7 @@ struct ComfortableLayout: View {
 
     @ViewBuilder private func page(_ page: Page) -> some View {
         switch page {
-        case .project, .label: ListPage(page: page)
+        case .project, .label, .filter: ListPage(page: page)
         case .completed: CompletedList()
         case .trash: TrashList()
         }

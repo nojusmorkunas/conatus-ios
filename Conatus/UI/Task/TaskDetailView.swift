@@ -3,13 +3,14 @@ import SwiftUI
 
 /// The editors a property chip opens.
 enum TaskEditor: String, Identifiable {
-    case date, time, deadline, repeats, labels, move, reminders
+    case date, time, deadline, repeats, end, labels, move, reminders, blockers
     var id: String { rawValue }
 }
 
 /// Task details: the title and description edited in place, a chip for every property, sub-tasks,
-/// comments, and Delete, Reschedule and Complete at the bottom. Comfortable shows it in a sheet that
-/// opens half-height; Web pushes it as a page.
+/// files, comments, and Delete, Reschedule and Complete at the bottom. Comfortable shows it in a sheet
+/// that opens half-height; Web pushes it as a page. Someone who can only read or comment on the task's
+/// project sees what's set, without what would change it.
 struct TaskDetailView: View {
     let taskId: String
     var inSheet = true
@@ -48,7 +49,7 @@ struct TaskDetailView: View {
         .background(inSheet ? Palette.sheet : Palette.background)
         // A sheet opens half-height, so the actions stay in reach below the scrolling part, except when typing needs the room.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if inSheet, !keyboardUp, let detail { actions(detail.row).background(Palette.sheet) }
+            if inSheet, !keyboardUp, let detail, detail.row.canEdit { actions(detail.row).background(Palette.sheet) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
@@ -123,29 +124,37 @@ struct TaskDetailView: View {
                     .accessibilityLabel("Back to \(previous.title)")
                 }
                 HStack(alignment: .top, spacing: 0) {
-                    TaskCheckbox(priority: row.priority, checked: row.done, title: row.title) { on in
+                    TaskCheckbox(priority: row.priority, checked: row.done, title: row.title, onToggle: row.canEdit ? { on in
                         if on { complete() } else { TaskActions(model).reopen(id) }
-                    }
+                    } : nil)
                     .padding(.leading, -12)
-                    TextField("Task name", text: $title, axis: .vertical)
-                        .textStyle(.titleLarge)
-                        .foregroundStyle(Palette.onSurface)
-                        .focused($focus, equals: .title)
-                        .submitLabel(.done)
-                        .onSubmit { focus = nil }
-                        .onChange(of: title) { old, new in keepOnOneLine(old, new) }
-                        .modifier(LinksOverField(text: title, editing: focus == .title, style: .titleLarge, color: Palette.onSurface) { focus = .title })
-                        .padding(.top, 8)
+                    if row.canEdit {
+                        TextField("Task name", text: $title, axis: .vertical)
+                            .textStyle(.titleLarge)
+                            .foregroundStyle(Palette.onSurface)
+                            .focused($focus, equals: .title)
+                            .submitLabel(.done)
+                            .onSubmit { focus = nil }
+                            .onChange(of: title) { old, new in keepOnOneLine(old, new) }
+                            .modifier(LinksOverField(text: title, editing: focus == .title, style: .titleLarge, color: Palette.onSurface) { focus = .title })
+                            .padding(.top, 8)
+                    } else {
+                        readOnly(row.title, .titleLarge, Palette.onSurface).padding(.top, 8).accessibilityAddTraits(.isHeader)
+                    }
                 }
-                LimitNotice(tooLong(title, limit: MaxLength.title))
-                TextField("Add a description", text: $description, axis: .vertical)
-                    .textStyle(.bodyMedium)
-                    .foregroundStyle(Palette.muted)
-                    .focused($focus, equals: .description)
-                    .lineLimit(1...12)
-                    .modifier(LinksOverField(text: description, editing: focus == .description, style: .bodyMedium, color: Palette.muted) { focus = .description })
-                    .frame(minHeight: 36)
-                LimitNotice(tooLong(description, limit: MaxLength.description))
+                if row.canEdit {
+                    LimitNotice(tooLong(title, limit: MaxLength.title))
+                    TextField("Add a description", text: $description, axis: .vertical)
+                        .textStyle(.bodyMedium)
+                        .foregroundStyle(Palette.muted)
+                        .focused($focus, equals: .description)
+                        .lineLimit(1...12)
+                        .modifier(LinksOverField(text: description, editing: focus == .description, style: .bodyMedium, color: Palette.muted) { focus = .description })
+                        .frame(minHeight: 36)
+                    LimitNotice(tooLong(description, limit: MaxLength.description))
+                } else if !row.description.isEmpty {
+                    readOnly(row.description, .bodyMedium, Palette.muted)
+                }
             }
             .padding(.top, inSheet ? 20 : 8)
             .padding(.horizontal, 20)
@@ -157,14 +166,25 @@ struct TaskDetailView: View {
             subtasks(detail)
                 .padding(.horizontal, 16)
 
-            CommentList(comments: detail.comments, me: model.userId, zone: model.zone, canComment: true) { text in
+            AttachmentList(taskId: detail.task.id, row: row)
+                .id(detail.task.id)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+            CommentList(comments: detail.comments, me: model.userId, zone: model.zone, canComment: row.canComment) { text in
                 Task { try? await model.container.notes.addComment(taskId: id, projectId: nil, content: text, userId: model.userId) }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            if !inSheet { actions(row) }
+            if !inSheet, row.canEdit { actions(row) }
         }
+    }
+
+    private func readOnly(_ text: String, _ style: TypeStyle, _ color: Color) -> some View {
+        Text(linkified(text)).textStyle(style).foregroundStyle(color).tint(Palette.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
     }
 
     private func actions(_ row: TaskRow) -> some View {
@@ -190,41 +210,60 @@ struct TaskDetailView: View {
         let row = detail.row
         let task = detail.task
         let today = model.today
-        let use24 = DueText.use24Hour
         let format = model.datePrefs.format
-        DetailChip(symbol: "calendar", text: row.due.map { dueLabel($0, today: today, format: format) } ?? "Date", color: row.due.map { DueText.color($0, today: today) }) { editor = .date }
-        DetailChip(symbol: "clock", text: row.time.map { timeLabel($0, use24Hour: use24) } ?? "Time") { editor = .time }
-        DetailChip(symbol: "repeat", text: task.recurrence.map(repeatLabel) ?? "Repeats") { editor = .repeats }
-        DetailChip(symbol: "flag", text: row.deadline.map { deadlineLabel($0, today: today, format: format) } ?? "Deadline") { editor = .deadline }
-        Menu {
-            ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
-                Button(durationLabel(minutes)) { edit(TaskEdit(durationMinutes: .init(minutes))) }
-            }
-            Button("No duration") { edit(TaskEdit(durationMinutes: .init(nil))) }
-        } label: {
-            DetailChip(symbol: "timer", text: row.minutes.map(durationLabel) ?? "Duration")
+        let date = { (value: LocalDate?) in value.map { dueLabel($0, today: today, format: format) } }
+        chip("calendar", date(row.due), "Date", row, .date, color: row.due.map { DueText.color($0, today: today) })
+        chip("clock", row.time.map { timeLabel($0, use24Hour: DueText.use24Hour) }, "Time", row, .time)
+        chip("repeat", task.recurrence.map(repeatLabel), "Repeats", row, .repeats)
+        // An end is only something a repeat has.
+        if task.recurrence != nil {
+            chip("calendar.badge.checkmark", date(task.recurrenceEndDate.flatMap(LocalDate.init(iso:))).map { "Ends \($0)" }, "Ends", row, .end)
         }
-        Menu {
-            Picker("Priority", selection: Binding(get: { row.priority }, set: { edit(TaskEdit(priority: $0)) })) {
-                ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
-            }
-        } label: {
-            DetailChip(symbol: "flag.fill", text: "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
+        chip("flag", row.deadline.map { deadlineLabel($0, today: today, format: format) }, "Deadline", row, .deadline)
+        let duration = DetailChip(symbol: "timer", text: row.minutes.map(durationLabel) ?? "Duration")
+        if row.canEdit {
+            Menu {
+                ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
+                    Button(durationLabel(minutes)) { edit(TaskEdit(durationMinutes: .init(minutes))) }
+                }
+                Button("No duration") { edit(TaskEdit(durationMinutes: .init(nil))) }
+            } label: { duration }
+        } else if row.minutes != nil {
+            duration
         }
-        DetailChip(symbol: "tag", text: row.labels.isEmpty ? "Labels" : row.labels.map(\.name).joined(separator: ", ")) { editor = .labels }
+        let priority = DetailChip(symbol: "flag.fill", text: "Priority \(row.priority)", color: row.priority < 4 ? Palette.priority(row.priority) : nil)
+        if row.canEdit {
+            Menu {
+                Picker("Priority", selection: Binding(get: { row.priority }, set: { edit(TaskEdit(priority: $0)) })) {
+                    ForEach(1...4, id: \.self) { PriorityLabel(priority: $0).tag($0) }
+                }
+            } label: { priority }
+        } else {
+            priority
+        }
+        chip("tag", row.labels.isEmpty ? nil : row.labels.map(\.name).joined(separator: ", "), "Labels", row, .labels)
         if let project = row.project {
-            DetailChip(symbol: projectSymbol(project.icon, inbox: project.isInbox), text: project.name) { editor = .move }
+            chip(projectSymbol(project.icon, inbox: project.isInbox), project.name, "Project", row, .move)
         }
         // Only worth a chip when the project has sections to choose from.
         let sections = detail.sections.filter { $0.projectId == task.projectId }
         if !sections.isEmpty {
-            DetailChip(symbol: "text.alignleft", text: sections.first { $0.id == task.sectionId }?.name ?? "No section") { editor = .move }
+            chip("text.alignleft", sections.first { $0.id == task.sectionId }?.name, "No section", row, .move)
         }
-        DetailChip(symbol: "alarm", text: remindersText(detail.reminders)) { editor = .reminders }
+        let blockers = detail.openBlockers
+        chip("hourglass", blockers.isEmpty ? nil : "Blocked by \(taskNames(blockers))", "Blocked by", row, .blockers)
+        if !detail.blocks.isEmpty { DetailChip(symbol: "hourglass", text: "Blocks \(taskNames(detail.blocks))") }
+        // Reminders are everyone's own, whatever they may do in the project.
+        DetailChip(symbol: "alarm", text: remindersSummary(detail.reminders, format: format, hasTime: task.dueTime != nil) ?? "Reminders") { editor = .reminders }
     }
 
-    private func remindersText(_ reminders: [ReminderEntity]) -> String {
-        remindersSummary(reminders, format: model.datePrefs.format) ?? "Reminders"
+    /// A property's [value], or its [name] while it has none. Who can't edit the task only sees what's set.
+    @ViewBuilder private func chip(_ symbol: String, _ value: String?, _ name: String, _ row: TaskRow, _ editor: TaskEditor, color: Color? = nil) -> some View {
+        if row.canEdit {
+            DetailChip(symbol: symbol, text: value ?? name, color: color) { self.editor = editor }
+        } else if let value {
+            DetailChip(symbol: symbol, text: value, color: color)
+        }
     }
 
     // MARK: Sub-tasks
@@ -232,12 +271,14 @@ struct TaskDetailView: View {
     @ViewBuilder private func subtasks(_ detail: TaskDetail) -> some View {
         let row = detail.row
         VStack(alignment: .leading, spacing: 0) {
-            SectionHeading(title: "Sub-tasks", count: detail.subtasks.isEmpty ? nil : detail.subtasks.count)
+            if row.canEdit || !detail.subtasks.isEmpty {
+                SectionHeading(title: "Sub-tasks", count: detail.subtasks.isEmpty ? nil : detail.subtasks.count)
+            }
             ForEach(detail.subtasks) { sub in
                 HStack(spacing: 0) {
-                    TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title) { on in
+                    TaskCheckbox(priority: sub.priority, checked: sub.done, title: sub.title, onToggle: sub.canEdit ? { on in
                         if on { TaskActions(model).complete(sub.id) } else { TaskActions(model).reopen(sub.id) }
-                    }
+                    } : nil)
                     .padding(.leading, -12)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(sub.title).textStyle(.bodyLarge).foregroundStyle(sub.done ? Palette.muted : Palette.onSurface)
@@ -251,16 +292,10 @@ struct TaskDetailView: View {
                     id = sub.id
                 }
             }
-            Button { addingSubtask = true } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "plus").foregroundStyle(Palette.onSurfaceVariant).frame(width: 20)
-                    Text("Add sub-task").textStyle(.bodyLarge).foregroundStyle(Palette.onSurfaceVariant)
-                    Spacer()
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            if row.canEdit {
+                Button { addingSubtask = true } label: { AddLine(title: "Add sub-task", symbol: "plus") }
+                    .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -299,7 +334,7 @@ struct TaskDetailView: View {
             guard let task = try? await model.db.read({ [id] in try $0.tasks.get(id) }), !task.isCompleted,
                   let completion = try? await model.container.writes.complete(task) else { return }
             TaskActions(model).completed(completion)
-            if task.recurrence == nil || task.dueDate == nil { leave() }
+            if !completion.movedOn { leave() }
         }
     }
 
@@ -319,12 +354,40 @@ func momentLabel(_ millis: Int64, zone: TimeZone, format: String) -> String {
     return formatDate(LocalDate.today(in: zone, now: date), format: format) + " " + timeLabel(time, use24Hour: DueText.use24Hour)
 }
 
-/// What a reminders chip says: the next one, and how many more, by the phone's clock. Nil when there are none.
-func remindersSummary(_ reminders: [ReminderEntity], format: String) -> String? {
+/// When a reminder rings: how long before the task when it keeps to its date, otherwise the time by the phone's clock,
+/// whatever the account's time zone. [hasTime] is whether the task has a time.
+func reminderLabel(_ reminder: ReminderEntity, format: String, hasTime: Bool) -> String {
+    reminder.offsetMinutes.map { reminderOffsetLabel($0, hasTime: hasTime) } ?? momentLabel(reminder.remindAt, zone: .current, format: format)
+}
+
+/// What a reminders chip says: the next one, and how many more. Nil when there are none.
+func remindersSummary(_ reminders: [ReminderEntity], format: String, hasTime: Bool) -> String? {
     guard let first = reminders.min(by: { $0.remindAt < $1.remindAt }) else { return nil }
-    // Reminders go by the phone's clock, whatever the account's time zone.
-    let label = momentLabel(first.remindAt, zone: .current, format: format)
+    let label = reminderLabel(first, format: format, hasTime: hasTime)
     return reminders.count == 1 ? label : "\(label) and \(reminders.count - 1) more"
+}
+
+func taskNames(_ tasks: [TaskEntity]) -> String { tasks.map(\.content).joined(separator: ", ") }
+
+extension TaskDetail {
+    var openBlockers: [TaskEntity] { blockers.filter { !$0.isCompleted } }
+}
+
+/// The last line of a list in task details, which adds to it.
+struct AddLine: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 20)
+            Text(title).textStyle(.bodyLarge)
+            Spacer()
+        }
+        .foregroundStyle(Palette.onSurfaceVariant)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
 }
 
 // MARK: Sync notices
@@ -360,10 +423,13 @@ struct ConflictNotice: View {
     let today: LocalDate
     @Environment(AppModel.self) private var model
     @Environment(\.datePrefs) private var datePrefs
+    /// The tasks either version waits for, to name them.
+    @State private var blockers: [String: String] = [:]
 
     private static let fieldNames = [
         "content": "Name", "description": "Description", "priority": "Priority", "dueDate": "Date", "dueTime": "Time",
-        "deadlineDate": "Deadline", "durationMinutes": "Duration", "recurrence": "Repeats", "labelIds": "Labels", "completed": "Done",
+        "deadlineDate": "Deadline", "durationMinutes": "Duration", "recurrence": "Repeats", "recurrenceEndDate": "Ends",
+        "labelIds": "Labels", "blockedBy": "Blocked by", "completed": "Done",
     ]
 
     var body: some View {
@@ -393,6 +459,12 @@ struct ConflictNotice: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(Palette.error))
+        .task(id: conflict) {
+            guard let task else { return }
+            let ids = Array(Set(task.blockedBy + task.withFields(JSONObject.parse(conflict.theirs)).blockedBy))
+            let tasks = (try? await model.db.read { try $0.tasks.byIds(ids) }) ?? []
+            blockers = Dictionary(tasks.map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
+        }
     }
 
     /// A field of [task] in words, the way task details show it.
@@ -407,6 +479,10 @@ struct ConflictNotice: View {
         case "deadlineDate": return date(task.deadlineDate, "No deadline")
         case "durationMinutes": return task.durationMinutes.map(durationLabel) ?? "No duration"
         case "recurrence": return task.recurrence.map(repeatLabel) ?? "Doesn't repeat"
+        case "recurrenceEndDate": return date(task.recurrenceEndDate, "No end date")
+        case "blockedBy":
+            let names = task.blockedBy.compactMap { blockers[$0] }
+            return names.isEmpty ? "Nothing" : names.joined(separator: ", ")
         case "labelIds":
             let names = task.labelIds.compactMap { id in labels.first { $0.id == id }?.name }
             return names.isEmpty ? "No labels" : names.joined(separator: ", ")

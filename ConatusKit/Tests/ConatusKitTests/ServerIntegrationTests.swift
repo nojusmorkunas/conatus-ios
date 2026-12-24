@@ -21,6 +21,7 @@ final class ServerIntegrationTests {
     let sync: SyncRepository
     let writes: TaskWrites
     let notes: NoteWrites
+    let lists: ListWrites
 
     init() throws {
         let db = try ConatusDatabase.inMemory()
@@ -33,8 +34,10 @@ final class ServerIntegrationTests {
         outbox = Outbox(db: db)
         sync = SyncRepository(db: db, outbox: outbox, store: store, api: api, onRevoked: {})
         let connected: @Sendable () -> Bool = { store.connected }
-        writes = TaskWrites(db: db, connected: connected, today: { store.today() }, requestSync: {})
-        notes = NoteWrites(db: db, connected: connected, requestSync: {})
+        let zone: @Sendable () -> TimeZone = { store.zone }
+        writes = TaskWrites(db: db, connected: connected, today: { store.today() }, requestSync: {}, zone: zone)
+        notes = NoteWrites(db: db, connected: connected, requestSync: {}, zone: zone)
+        lists = ListWrites(db: db, connected: connected, requestSync: {})
     }
 
     private var api: ConatusAPI { ConatusAPI(baseURL: URL(string: store.serverURL!)!, token: { [store] in store.token() }) }
@@ -130,7 +133,7 @@ final class ServerIntegrationTests {
         let id = serverId(added)
         try await notes.addComment(taskId: id, projectId: nil, content: "From the iPhone", userId: store.userId)
         let at = nowMillis() + 86_400_000
-        try await notes.addReminder(taskId: id, at: at)
+        try await notes.addReminder(taskId: id, .at(at))
         #expect(await sync.sync() == nil)
         #expect(try await api.comments(taskId: id).map(\.content) == ["From the iPhone"])
         #expect(try await api.reminders(taskId: id).count == 1)
@@ -143,6 +146,74 @@ final class ServerIntegrationTests {
 
         _ = try await writes.delete(try #require(try await local(id)))
         _ = await sync.sync()
+    }
+
+    @Test func blockersRepeatsAndRemindersBeforeTheDateMatchTheServer() async throws {
+        try await signIn()
+        let name = "iOS repeat \(UUID().uuidString.prefix(6))"
+        let repeating = try await writes.quickAdd("\(name) every day at 23:00")
+        let held = try await writes.quickAdd("\(name) waits")
+        try await writes.update(held, TaskEdit(blockedBy: [repeating.id]))
+        try await writes.update(repeating, TaskEdit(recurrenceEndDate: .init("2035-01-01")))
+        try await notes.addReminder(taskId: repeating.id, .before(10))
+        #expect(await sync.sync() == nil)
+        let id = serverId(repeating), heldId = serverId(held)
+        #expect(try await api.task(heldId).blockedBy == [id])
+        #expect(try await api.task(id).recurrenceEndDate == "2035-01-01")
+        #expect(try await local(heldId)?.blockedBy == [id])
+
+        // It moves on in both places alike, lets go of what waited, and its reminder follows.
+        let task = try #require(try await local(id))
+        let completion = try await writes.complete(task)
+        let moved = try #require(try await local(id))
+        #expect(await sync.sync() == nil)
+        #expect(try await api.task(id).dueDate == moved.dueDate)
+        #expect(moved.dueDate != task.dueDate)
+        #expect(try await api.task(heldId).blockedBy == [])
+        // The server's copy from before the completion didn't come over the phone's.
+        #expect(try await local(heldId)?.blockedBy == [])
+        let reminder = try #require(try await db.read { try $0.reminders.forTask(id) }.first)
+        let remote = try #require(try await api.reminders(taskId: id).first)
+        #expect(remote.offsetMinutes == 10)
+        #expect(instantToMillis(remote.remindAt) == reminder.remindAt)
+
+        // Undone after it went out, both are back.
+        try await writes.undo(completion)
+        #expect(await sync.sync() == nil)
+        #expect(try await api.task(id).dueDate == task.dueDate)
+        #expect(try await api.task(heldId).blockedBy == [id])
+        #expect(try await db.read { try $0.changes.count() } == 0)
+        for task in [id, heldId] { _ = try await writes.delete(try #require(try await local(task))) }
+        #expect(await sync.sync() == nil)
+    }
+
+    @Test func filtersAndFilesRoundTrip() async throws {
+        try await signIn()
+        let name = "iOS filter \(UUID().uuidString.prefix(6))"
+        try await lists.createFilter(name: name, query: "p1 & today")
+        #expect(await sync.sync() == nil)
+        let filter = try #require(try await db.read { try $0.filters.all() }.first { $0.name == name })
+        #expect(!filter.id.isLocalId)
+        try await lists.editFilter(filter, name: name, query: "p1")
+        #expect(await sync.sync() == nil)
+        #expect(try await api.filters().first { $0.id == filter.id }?.query == "p1")
+        try await lists.deleteFilter(filter)
+        #expect(await sync.sync() == nil)
+        #expect(try await api.filters().contains { $0.id == filter.id } == false)
+
+        let added = try await writes.quickAdd(name)
+        #expect(await sync.sync() == nil)
+        let api = self.api
+        let attachments = Attachments(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)) { api }
+        let file = try #require(try await attachments.add(taskId: serverId(added), name: "Plan “ä”.txt", contentType: "text/plain", data: Data("Buy paint".utf8)))
+        #expect(try await attachments.list(taskId: serverId(added)) == [file])
+        #expect(file.filename == "Plan “ä”.txt")
+        #expect(try String(contentsOf: try #require(try await attachments.open(file)), encoding: .utf8) == "Buy paint")
+        try await attachments.delete(file)
+        #expect(try await attachments.list(taskId: serverId(added)) == [])
+        attachments.clear()
+        _ = try await writes.delete(try #require(try await local(serverId(added))))
+        #expect(await sync.sync() == nil)
     }
 
     @Test func tasksMadeBeforeSigningInCanJoinTheAccount() async throws {

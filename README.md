@@ -14,17 +14,18 @@
 Conatus for iOS is the iPhone and iPad app for [Conatus](https://github.com/nojusmorkunas/conatus), the self-hosted task manager. Tasks live on your device and sync with your server in the background, so everything works offline. It also works without a server as a standalone on-device task list. Free software under the GPL.
 
 - **Three layouts:** Comfortable (roomy rows, swipe actions, bottom tabs), Compact (one line per task, every list as a tab), and Web (sidebar, becoming a split sidebar on iPad).
-- **Views:** Today, Upcoming with a month calendar, projects with sections, sub-tasks and board view, labels, search, Completed, and Trash.
+- **Views:** Today, Upcoming with a month calendar, projects with sections, sub-tasks and board view, labels, saved filters, search, Completed and Trash.
 - **[Quick add](https://github.com/nojusmorkunas/conatus/blob/main/docs/natural-language.md):** Parses dates, repeats, `p1`–`p4`, `#project`, `@label`, deadlines, durations, and "remind me" offline, with live highlighting and tappable chips.
-- **Reminders:** Local notifications with Complete and Snooze actions that fire on time offline.
-- **Task details:** Recurring tasks, deadlines, durations, priorities, labels, comments, reminders, multi-select bulk actions with undo, and three-way sync conflict resolution.
+- **Reminders:** Local notifications at a time you pick or some minutes before the task, with Complete and Snooze actions, that fire on time offline.
+- **Sharing:** Shared projects with an editor, commenter or viewer role for each person.
+- **Task details:** Recurring tasks with an end date, tasks that wait for other tasks, deadlines, durations, priorities, labels, comments, attached files and photos, multi-select bulk actions with undo and three-way sync conflict resolution.
 - **System integrations:** Interactive Today widget, Control Center / Action button "Add task" control, Home Screen quick actions, Share extension, and Siri / Shortcuts App Intents.
 - **Sign-in & accessibility:** Password or browser sign-in (SSO), light and dark themes, Dynamic Type, and VoiceOver.
 
 ## Requirements
 
 - iOS 18.0 or newer.
-- Optional sync: a Conatus server running 1.3.2+ (1.3.3+ revokes the device token on sign-out). HTTPS is required outside your local network.
+- Optional sync: a Conatus server running 1.3.2+ (1.3.3+ revokes the device token on sign-out). HTTPS is required outside your local network. Commenter and viewer roles, tasks that wait for others and reminders some minutes before a task need a server that has them too, and an older one refuses those changes.
 
 ## Install
 

@@ -19,8 +19,7 @@ struct TaskActions {
             guard let task = await task(id), !task.isCompleted else { return }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             guard let completion = try? await container.writes.complete(task) else { return }
-            let moved = completion.before.recurrence != nil && completion.cascaded.isEmpty && completion.before.dueDate != nil
-            if keep && !moved { model.keptToday[task.id] = task }
+            if keep && !completion.movedOn { model.keptToday[task.id] = task }
             completed(completion)
         }
     }
@@ -28,8 +27,7 @@ struct TaskActions {
     /// The toast after a completion made elsewhere (details, a sub-task).
     func completed(_ completion: Completion) {
         let title = completion.before.content
-        let moved = completion.before.recurrence != nil && completion.cascaded.isEmpty && completion.before.dueDate != nil
-        model.undo.show(moved ? "“\(title)” moved to its next date" : "Completed “\(title)”", actionTitle: "Undo") {
+        model.undo.show(completion.movedOn ? "“\(title)” moved to its next date" : "Completed “\(title)”", actionTitle: "Undo") {
             model.keptToday.removeValue(forKey: completion.before.id)
             Task {
                 try? await container.writes.undo(completion)

@@ -30,11 +30,12 @@ final class Box<T: Sendable>: Sendable {
         let isConnected: @Sendable () -> Bool = { connected.withLock { $0 } }
         let requestSync: @Sendable () -> Void = { syncs.withLock { $0 += 1 } }
         let today = self.today
-        let notes = NoteWrites(db: db, connected: isConnected, requestSync: requestSync)
+        let zone: @Sendable () -> TimeZone = { TimeZone(identifier: "UTC")! }
+        let notes = NoteWrites(db: db, connected: isConnected, requestSync: requestSync, zone: zone)
         self.notes = notes
         writes = TaskWrites(
-            db: db, connected: isConnected, today: { today }, requestSync: requestSync, reminderZone: { TimeZone(identifier: "UTC")! },
-            remind: { task, at in try await notes.addReminder(taskId: task.id, at: at) }
+            db: db, connected: isConnected, today: { today }, requestSync: requestSync, reminderZone: zone, zone: zone,
+            remind: { task, pick in try await notes.addReminder(taskId: task.id, pick) }
         )
         lists = ListWrites(db: db, connected: isConnected, requestSync: requestSync)
     }
@@ -77,6 +78,7 @@ final class Box<T: Sendable>: Sendable {
         #expect(moved.dueDate == "2026-07-15")
         let complete = try #require(try await queue().last)
         #expect(complete.kind == .complete)
+        #expect(complete.body == #"{"completed":true,"occurrence":"2026-07-14"}"#)
         #expect(complete.base == #"{"completed":false,"dueDate":"2026-07-14"}"#)
         // Undo takes the queued completion back and restores the date.
         try await writes.undo(completion)
@@ -89,7 +91,7 @@ final class Box<T: Sendable>: Sendable {
         let child = try await writes.quickAdd("Pack", projectId: parent.projectId, parentId: parent.id)
         #expect(child.parentId == parent.id)
         let completion = try await writes.complete(parent)
-        #expect(completion.cascaded == [child.id])
+        #expect(completion.cascaded.map(\.id) == [child.id])
         #expect(try await task(child.id)?.isCompleted == true)
         try await writes.reopen(try #require(try await task(parent.id)))
         #expect(try await task(child.id)?.isCompleted == false)
@@ -151,11 +153,95 @@ final class Box<T: Sendable>: Sendable {
 
     @Test func claimingAReminderSucceedsOnce() async throws {
         let task = try await writes.quickAdd("x")
-        try await notes.addReminder(taskId: task.id, at: 1000)
+        try await notes.addReminder(taskId: task.id, .at(1000))
         let reminder = try #require(try await db.read { try $0.reminders.forTask(task.id) }.first)
         let first = try await db.write { try $0.reminders.claim(reminder.id) }
         let second = try await db.write { try $0.reminders.claim(reminder.id) }
         #expect(first)
         #expect(!second)
+    }
+
+    /// A repeating task with a done sub-task and a task waiting for it, as the server has them.
+    private func routine() async throws -> TaskEntity {
+        let routine = TaskEntity(id: "r", projectId: "p", content: "Clean", dueDate: "2026-07-14", recurrence: "every day", order: "a0")
+        let done = TaskEntity(id: "sub", projectId: "p", parentId: "r", content: "Floor", order: "a0").with { $0.isCompleted = true; $0.completedAt = "2026-07-13T10:00:00.000Z" }
+        let held = TaskEntity(id: "held", projectId: "p", content: "Party", order: "a1").with { $0.blockedBy = ["r"] }
+        try await db.write { try $0.tasks.upsert([routine, done, held]) }
+        return routine
+    }
+
+    @Test func movingOnReopensTheChecklistAndLetsGoOfWhatWaitedAndUndoPutsBothBack() async throws {
+        connected.withLock { $0 = true }
+        let completion = try await writes.complete(try await routine())
+        #expect(try await task("r")?.dueDate == "2026-07-15")
+        #expect(try await task("sub")?.isCompleted == false)
+        #expect(try await task("held")?.blockedBy == [])
+        try await writes.undo(completion)
+        #expect(try await task("r")?.dueDate == "2026-07-14")
+        #expect(try await task("sub")?.completedAt == "2026-07-13T10:00:00.000Z")
+        #expect(try await task("held")?.blockedBy == ["r"])
+        #expect(try await queue().isEmpty)
+    }
+
+    @Test func undoingACompletionThatMayHaveReachedTheServerSendsItsOpposite() async throws {
+        connected.withLock { $0 = true }
+        let completion = try await writes.complete(try await routine())
+        let seq = try #require(completion.seq)
+        try await db.write { try $0.changes.setAttempted(seq) }
+        try await writes.undo(completion)
+        #expect(try await task("r")?.dueDate == "2026-07-14")
+        #expect(try await queue().map { "\($0.taskId) \($0.body)" } == [
+            #"r {"completed":true,"occurrence":"2026-07-14"}"#, #"r {"dueDate":"2026-07-14"}"#, #"sub {"completed":true}"#, #"held {"blockedBy":["r"]}"#,
+        ])
+    }
+
+    @Test func aRepeatPastItsEndIsDoneForGood() async throws {
+        let task = try await routine()
+        try await writes.update(task, TaskEdit(recurrenceEndDate: .init("2026-07-14")))
+        try await writes.complete(try #require(try await self.task("r")))
+        #expect(try await self.task("r")?.isCompleted == true)
+        #expect(try await self.task("held")?.blockedBy == ["r"])
+    }
+
+    @Test func aReminderBeforeTheDateMovesWithIt() async throws {
+        connected.withLock { $0 = true }
+        let task = try await writes.quickAdd("Call mom 20.07.2030 at 5pm remind me 10 minutes before")
+        func at() async throws -> [String] { try await db.read { try $0.reminders.forTask(task.id) }.map { instantString(millis: $0.remindAt) } }
+        #expect(try await at() == ["2030-07-20T16:50:00.000Z"])
+        #expect(try await queue().last?.body == #"{"taskId":"\#(task.id)","offsetMinutes":10}"#)
+        try await writes.update(task, TaskEdit(dueDate: .init("2030-07-21")))
+        #expect(try await at() == ["2030-07-21T16:50:00.000Z"])
+    }
+
+    @Test func aViewersProjectIsLeftOutOfQuickAdd() async throws {
+        var shared = ProjectEntity(id: "team", name: "Team")
+        shared.role = "viewer"
+        let project = shared
+        try await db.write { try $0.projects.upsert([project]) }
+        let task = try await writes.quickAdd("Ship it #team")
+        #expect(task.projectId != "team")
+        #expect(task.content == "Ship it #team")
+    }
+
+    @Test func blockersMadeOnThePhoneTakeTheServersIdsAndGoOutAfterEveryCreate() async throws {
+        let first = try await writes.quickAdd("One")
+        let second = try await writes.quickAdd("Two")
+        try await writes.update(first, TaskEdit(blockedBy: [second.id]))
+        connected.withLock { $0 = true }
+        try await writes.upload()
+        #expect(try await queue().filter { !$0.taskId.contains("inbox") }.map(\.kind) == [.create, .create, .update])
+    }
+
+    @Test func filtersFollowTheListsRules() async throws {
+        connected.withLock { $0 = true }
+        try await lists.createFilter(name: "Quick", query: "p1")
+        let filter = try #require(try await db.read { try $0.filters.all() }.first)
+        try await lists.editFilter(filter, name: "Quick wins", query: "p1")
+        #expect(try await queue().map(\.body) == [#"{"name":"Quick","query":"p1"}"#, #"{"name":"Quick wins"}"#])
+        try await writes.quickAdd("Now p1")
+        try await writes.quickAdd("Later")
+        let state = try await db.read { try ListState.fetch($0, filterId: filter.id, today: LocalDate(iso: "2026-07-14")!) }
+        #expect(state.title == "Quick wins")
+        #expect(state.groups.flatMap(\.rows).map(\.row.title) == ["Now"])
     }
 }

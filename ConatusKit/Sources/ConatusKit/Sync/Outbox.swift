@@ -32,6 +32,16 @@ public func outcomeFor(_ kind: ChangeKind, status: Int, serverMessage: String?, 
     return .rejected(reason: serverMessage ?? "The server rejected this change (error \(status)).")
 }
 
+/// The fields of a queued body that name other things by id.
+private let idFields = ["projectId", "sectionId", "parentId", "afterId", "taskId", "labelIds", "blockedBy"]
+
+/// Whether [body] names something the server hasn't created yet. Only ids count: a task can be called "local:" too.
+private func waitsForCreate(_ body: String) -> Bool {
+    guard body.contains("\"\(localIdPrefix)") else { return false }
+    let values = JSONObject.parse(body)
+    return idFields.compactMap { values[$0] }.flatMap { $0.arrayValue ?? [$0] }.contains { $0.stringValue?.isLocalId == true }
+}
+
 /// The next change to send, in order. Anything with a rejected change or a conflict holds back its
 /// changes. Changes to something the server hasn't created yet wait for its create, and so does a
 /// change that names it, such as a task created in a project made on the phone.
@@ -43,7 +53,7 @@ public func nextToSend(_ changes: [PendingChange], conflicted: Set<String> = [])
             held.insert(change.taskId)
         } else if change.taskId.isLocalId && change.kind != .create {
             held.insert(change.taskId)
-        } else if change.body.contains("\"\(localIdPrefix)") {
+        } else if waitsForCreate(change.body) {
             held.insert(change.taskId)
         } else {
             return change
@@ -70,10 +80,15 @@ public struct TaskEdit: Equatable, Sendable {
     public var deadlineDate: Field<String>?
     public var durationMinutes: Field<Int>?
     public var recurrence: Field<String>?
+    /// The last date a repeat runs on.
+    public var recurrenceEndDate: Field<String>?
+    /// The tasks to do first, all of them.
+    public var blockedBy: [String]?
 
     public init(
         content: String? = nil, description: String? = nil, priority: Int? = nil, dueDate: Field<String>? = nil, dueTime: Field<String>? = nil,
-        deadlineDate: Field<String>? = nil, durationMinutes: Field<Int>? = nil, recurrence: Field<String>? = nil
+        deadlineDate: Field<String>? = nil, durationMinutes: Field<Int>? = nil, recurrence: Field<String>? = nil,
+        recurrenceEndDate: Field<String>? = nil, blockedBy: [String]? = nil
     ) {
         self.content = content
         self.description = description
@@ -83,6 +98,8 @@ public struct TaskEdit: Equatable, Sendable {
         self.deadlineDate = deadlineDate
         self.durationMinutes = durationMinutes
         self.recurrence = recurrence
+        self.recurrenceEndDate = recurrenceEndDate
+        self.blockedBy = blockedBy
     }
 
     public func toJSON() -> JSONObject {
@@ -95,17 +112,25 @@ public struct TaskEdit: Equatable, Sendable {
         if let deadlineDate { body["deadlineDate"] = JSON(deadlineDate.value) }
         if let durationMinutes { body["durationMinutes"] = JSON(durationMinutes.value) }
         if let recurrence { body["recurrence"] = JSON(recurrence.value) }
+        if let recurrenceEndDate { body["recurrenceEndDate"] = JSON(recurrenceEndDate.value) }
+        if let blockedBy { body["blockedBy"] = .array(blockedBy.map(JSON.string)) }
         return body
     }
 
-    public func applied(to task: TaskEntity) -> TaskEntity { task.withFields(toJSON()) }
+    /// [task] with this edit made, and what the server clears alongside it.
+    public func applied(to task: TaskEntity) -> TaskEntity {
+        let edited = task.withFields(toJSON())
+        if dueDate != nil || recurrence != nil { return clearedWithSchedule(edited).with { $0.recurrenceDay = nil } }
+        return dueTime != nil || recurrenceEndDate != nil ? clearedWithSchedule(edited) : edited
+    }
 
     /// This edit with [next] made after it.
     public func then(_ next: TaskEdit) -> TaskEdit {
         TaskEdit(
             content: next.content ?? content, description: next.description ?? description, priority: next.priority ?? priority,
             dueDate: next.dueDate ?? dueDate, dueTime: next.dueTime ?? dueTime, deadlineDate: next.deadlineDate ?? deadlineDate,
-            durationMinutes: next.durationMinutes ?? durationMinutes, recurrence: next.recurrence ?? recurrence
+            durationMinutes: next.durationMinutes ?? durationMinutes, recurrence: next.recurrence ?? recurrence,
+            recurrenceEndDate: next.recurrenceEndDate ?? recurrenceEndDate, blockedBy: next.blockedBy ?? blockedBy
         )
     }
 
@@ -122,12 +147,16 @@ public struct Deletion: Sendable {
     public var descendants: [TaskEntity]
 }
 
-/// A completed task that can still be undone. [seq] is its queued change; [cascaded] the sub-tasks it completed.
+/// A completed task that can still be undone. [seq] is its queued change. [cascaded] are the sub-tasks
+/// it completed (or, for a repeating task moving on, reopened) as they were. [released] are the tasks
+/// that waited for a repeating one, which stop waiting when it moves on. [movedOn] says it did, so it's still open.
 public struct Completion: Sendable {
     public var taskId: String
     public var seq: Int64?
     public var before: TaskEntity
-    public var cascaded: [String]
+    public var cascaded: [TaskEntity]
+    public var released: [String]
+    public var movedOn: Bool
 }
 
 public extension Database {
@@ -138,6 +167,9 @@ public extension Database {
         try projects.upsert([inbox])
         return inbox
     }
+
+    /// The id [id] has now: the server's, for something made on the phone that has one.
+    func currentId(_ id: String) throws -> String { id.isLocalId ? try renamedIds.serverId(id) ?? id : id }
 
     /// Every task under [id], however deep.
     func descendants(_ id: String) throws -> [TaskEntity] {
@@ -178,10 +210,10 @@ public struct QuickAddPicks: Equatable, Sendable {
     public var sectionId: String?
     /// Labels picked, besides any the text names.
     public var labelIds: [String]
-    /// Reminders in epoch milliseconds, besides any the text asks for.
-    public var reminders: [Int64]
+    /// Reminders, besides any the text asks for.
+    public var reminders: [ReminderPick]
 
-    public init(edit: TaskEdit = TaskEdit(), projectId: String? = nil, sectionId: String? = nil, labelIds: [String] = [], reminders: [Int64] = []) {
+    public init(edit: TaskEdit = TaskEdit(), projectId: String? = nil, sectionId: String? = nil, labelIds: [String] = [], reminders: [ReminderPick] = []) {
         self.edit = edit
         self.projectId = projectId
         self.sectionId = sectionId
@@ -199,12 +231,12 @@ public func quickAddTask(
     let typedLabels = parsed.labelNames.compactMap { name in labels.first { $0.name.lowercased() == name.lowercased() }?.id }
     var labelIds: [String] = []
     for id in picks.labelIds + typedLabels where !labelIds.contains(id) { labelIds.append(id) }
-    var task = picks.edit.applied(to: TaskEntity(
+    var task = TaskEntity(
         id: id, projectId: projectId, sectionId: sectionId, parentId: parentId,
         content: parsed.content, priority: parsed.priority, dueDate: parsed.dueDate, dueTime: parsed.dueTime,
         deadlineDate: parsed.deadlineDate, recurrence: parsed.recurrence, durationMinutes: parsed.durationMinutes,
         order: order, labelIds: labelIds
-    ))
+    ).withFields(picks.edit.toJSON())
     if task.dueDate == nil {
         if let rule = task.recurrence {
             task.dueDate = (try? firstOccurrence(rule, today: today)) ?? today
@@ -229,15 +261,17 @@ public final class TaskWrites: Sendable {
     private let dateFormat: @Sendable () -> String?
     /// The zone quick add's "remind me …" is read in: the phone's clock, whatever the account's time zone.
     private let reminderZone: @Sendable () -> TimeZone
-    /// Quick add's reminders: the new task and when, in epoch milliseconds.
-    private let remind: @Sendable (TaskEntity, Int64) async throws -> Void
+    /// The account's time zone, which reminders set before a task's date are counted in.
+    private let zone: @Sendable () -> TimeZone
+    /// Quick add's reminders.
+    private let remind: @Sendable (TaskEntity, ReminderPick) async throws -> Void
 
     public init(
         db: ConatusDatabase, connected: @escaping @Sendable () -> Bool, today: @escaping @Sendable () -> LocalDate,
         requestSync: @escaping @Sendable () -> Void, dateFormat: @escaping @Sendable () -> String? = { nil },
         dismissReminders: @escaping @Sendable ([String]) async -> Void = { _ in },
-        reminderZone: @escaping @Sendable () -> TimeZone = { .current },
-        remind: @escaping @Sendable (TaskEntity, Int64) async throws -> Void = { _, _ in }
+        reminderZone: @escaping @Sendable () -> TimeZone = { .current }, zone: @escaping @Sendable () -> TimeZone = { .current },
+        remind: @escaping @Sendable (TaskEntity, ReminderPick) async throws -> Void = { _, _ in }
     ) {
         self.db = db
         self.connected = connected
@@ -246,7 +280,23 @@ public final class TaskWrites: Sendable {
         self.dateFormat = dateFormat
         self.dismissReminders = dismissReminders
         self.reminderZone = reminderZone
+        self.zone = zone
         self.remind = remind
+    }
+
+    /// Queues a change, and does nothing without a server.
+    private typealias Queue = (PendingChange) throws -> Int64?
+
+    /// Runs [block] in one transaction. What it passes on goes to the server, and nowhere without one.
+    private func write<T: Sendable>(_ block: @Sendable (Database, Queue) throws -> T) async throws -> T {
+        let sending = connected()
+        let result = try await db.write { db in try block(db) { change in sending ? try db.changes.add(change) : nil } }
+        if sending { requestSync() }
+        return result
+    }
+
+    private static func change(_ task: TaskEntity, _ kind: ChangeKind, _ body: JSONObject, _ summary: String, base: JSONObject? = nil) -> PendingChange {
+        PendingChange(taskId: task.id, kind: kind, body: body.text, summary: summary, base: base?.text)
     }
 
     @discardableResult
@@ -254,87 +304,122 @@ public final class TaskWrites: Sendable {
         _ task: TaskEntity, _ kind: ChangeKind, _ body: JSONObject, _ summary: String, base: JSONObject? = nil,
         local: @escaping @Sendable (Database) throws -> Void
     ) async throws -> Int64? {
-        let queue = connected()
-        let seq = try await db.write { db -> Int64? in
+        try await write { db, queue in
             try local(db)
-            guard queue else { return nil }
-            return try db.changes.add(PendingChange(taskId: task.id, kind: kind, body: body.text, summary: summary, base: base?.text))
+            return try queue(Self.change(task, kind, body, summary, base: base))
         }
-        if queue { requestSync() }
-        return seq
+    }
+
+    /// Completing a repeating task names the date it completes, so a retry can't complete the next one too.
+    private static func completion(_ task: TaskEntity) -> PendingChange {
+        let occurrence = task.recurrence != nil ? task.dueDate : nil
+        var body: JSONObject = ["completed": .bool(true)]
+        if let occurrence { body["occurrence"] = .string(occurrence) }
+        return change(task, .complete, body, "Complete “\(task.content)”", base: task.baseFor(occurrence != nil ? ["completed", "dueDate"] : ["completed"]))
     }
 
     /// A repeating task moves on to its next date here, exactly as the server will move it.
     public func complete(_ task: TaskEntity) async throws -> Completion {
+        let repeating = task.recurrence != nil && task.dueDate != nil
         // Past its end date a repeating task is done for good, as on the server.
-        var next: String?
+        var following: NextDate?
         if let rule = task.recurrence, let due = task.dueDate {
-            next = (try? nextOccurrenceWithinEnd(rule, from: due, today: today().iso, endDate: task.recurrenceEndDate)) ?? nil
+            following = (try? nextDate(rule, from: due, today: today().iso, endDate: task.recurrenceEndDate, recurrenceDay: task.recurrenceDay)) ?? nil
         }
+        let next = following
         let now = nowInstant()
-        let base = task.baseFor(next != nil ? ["completed", "dueDate"] : ["completed"])
-        let moved = next
-        let cascaded = Mutex<[String]>([])
-        let seq = try await write(task, .complete, ["completed": .bool(true)], "Complete “\(task.content)”", base: base) { db in
-            let done = moved.map { date in task.with { $0.dueDate = date } } ?? task.with { $0.isCompleted = true; $0.completedAt = now }
-            // Completing a task completes its open sub-tasks too, as on the server.
-            let open = moved == nil ? try db.descendants(task.id).filter { !$0.isCompleted } : []
-            try db.tasks.upsert([done] + open.map { child in child.with { $0.isCompleted = true; $0.completedAt = now } })
-            cascaded.withLock { $0 = open.map(\.id) }
+        let zone = zone()
+        let result = try await write { db, queue -> Completion in
+            // A repeating task never closes, so what waited for it is let go when it moves on.
+            let released = next != nil ? try db.tasks.waitingFor(task.id) : []
+            try db.tasks.upsert(released.map { other in other.with { $0.blockedBy.removeAll { $0 == task.id } } })
+            // Completing a task completes its open sub-tasks too; moving a repeating one on reopens them.
+            let alongside = cascaded(try db.tasks.inProject(task.projectId), with: task, completing: next == nil, repeating: repeating)
+            let done = task.with {
+                if let next {
+                    $0.dueDate = next.dueDate
+                    $0.recurrenceDay = next.recurrenceDay
+                } else {
+                    $0.isCompleted = true
+                    $0.completedAt = now
+                }
+            }
+            try db.tasks.upsert([done] + alongside.map { sub in sub.with { $0.isCompleted = next == nil; $0.completedAt = next == nil ? now : nil } })
+            try db.moveReminders(of: done, zone: zone)
+            return Completion(taskId: task.id, seq: try queue(Self.completion(task)), before: task, cascaded: alongside, released: released.map(\.id), movedOn: next != nil)
         }
-        let alongside = cascaded.withLock { $0 }
-        await dismissReminders(alongside + [task.id])
-        return Completion(taskId: task.id, seq: seq, before: task, cascaded: alongside)
+        await dismissReminders(result.cascaded.map(\.id) + [task.id])
+        return result
     }
 
     public func undo(_ completion: Completion) async throws {
-        guard let task = try await db.read({ try $0.tasks.get(completion.taskId) }) else { return }
         let before = completion.before
-        if let seq = completion.seq, try await db.read({ try $0.changes.forTask(task.id).contains { $0.seq == seq } }) {
-            try await db.write { db in
-                try db.changes.delete(seq)
-                try db.tasks.upsert([task.with { $0.isCompleted = before.isCompleted; $0.completedAt = before.completedAt; $0.dueDate = before.dueDate }])
-                try Self.reopenLocally(db, completion.cascaded)
+        let zone = zone()
+        let disconnected = !connected()
+        let reopened = try await write { db, queue -> TaskEntity? in
+            guard let task = try db.tasks.get(try db.currentId(completion.taskId)) else { return nil }
+            let queued = try completion.seq.flatMap { seq in try db.changes.forTask(task.id).first { $0.seq == seq } }
+            // The sub-tasks as they were, by the id they have now.
+            let checklist = try completion.cascaded.map { (id: try db.currentId($0.id), before: $0) }
+            func heldAgain() throws -> [TaskEntity] {
+                try completion.released.compactMap { try db.tasks.get(try db.currentId($0)) }
+                    .filter { !$0.blockedBy.contains(task.id) }.map { held in held.with { $0.blockedBy.append(task.id) } }
             }
-        } else if before.recurrence != nil && !task.isCompleted {
-            // It moved on to its next date: move it back.
-            try await update(task, TaskEdit(dueDate: .init(before.dueDate)))
-        } else {
-            try await reopen(task)
+            // Not sent, so it's as if it never happened. Without a server that's always so.
+            let unsent = queued.map { !$0.attempted || $0.failure != nil } ?? (completion.seq == nil && disconnected)
+            if unsent {
+                if let queued { try db.changes.delete(queued.seq) }
+                let back = task.with {
+                    $0.isCompleted = before.isCompleted
+                    $0.completedAt = before.completedAt
+                    $0.dueDate = before.dueDate
+                    $0.recurrenceDay = before.recurrenceDay
+                }
+                let subs = try checklist.compactMap { id, sub in
+                    try db.tasks.get(id)?.with { $0.isCompleted = sub.isCompleted; $0.completedAt = sub.completedAt }
+                }
+                try db.tasks.upsert(subs + [back])
+                try db.tasks.upsert(try heldAgain())
+                try db.moveReminders(of: back, zone: zone)
+                return nil
+            }
+            guard before.recurrence != nil && !task.isCompleted else { return task }
+            // It moved on to its next date: move it back, with its checklist and what waited for it.
+            let edit = TaskEdit(dueDate: .init(before.dueDate))
+            let back = edit.applied(to: task)
+            try db.tasks.upsert([back])
+            try db.moveReminders(of: back, zone: zone)
+            _ = try queue(Self.change(task, .update, edit.toJSON(), "Edit “\(task.content)”", base: task.baseFor(["dueDate"])))
+            let completed = Dictionary(checklist.filter { $0.before.isCompleted }.map { ($0.id, $0.before.completedAt) }, uniquingKeysWith: { first, _ in first })
+            let subs = try db.descendants(task.id)
+            let done = subs.filter { completed.keys.contains($0.id) }
+            for sub in roots(subs, done) { _ = try queue(Self.completion(sub.with { $0.isCompleted = false })) }
+            try db.tasks.upsert(done.map { sub in sub.with { $0.isCompleted = true; $0.completedAt = completed[sub.id] ?? nil } })
+            for held in try heldAgain() {
+                let change = TaskEdit(blockedBy: held.blockedBy)
+                let base = held.with { $0.blockedBy.removeAll { $0 == task.id } }.baseFor(["blockedBy"])
+                _ = try queue(Self.change(held, .update, change.toJSON(), "Edit “\(held.content)”", base: base))
+                try db.tasks.upsert([held])
+            }
+            return nil
         }
-    }
-
-    private static func reopenLocally(_ db: Database, _ ids: [String]) throws {
-        try db.tasks.upsert(try ids.compactMap { try db.tasks.get($0) }.map { task in task.with { $0.isCompleted = false; $0.completedAt = nil } })
-    }
-
-    private static func completedAncestors(_ db: Database, _ task: TaskEntity) throws -> [String] {
-        var out: [String] = []
-        var parentId = task.parentId
-        while let id = parentId, !out.contains(id) {
-            guard let parent = try db.tasks.get(id) else { break }
-            if parent.isCompleted { out.append(parent.id) }
-            parentId = parent.parentId
-        }
-        return out
+        if let reopened { try await reopen(reopened) }
     }
 
     public func reopen(_ task: TaskEntity) async throws {
-        // The server reopens the sub-tasks completed with it and any completed parents; so does the phone.
-        let taken = try await db.write { db -> Bool in
-            let alongside = try db.descendants(task.id).filter(\.isCompleted).map(\.id) + Self.completedAncestors(db, task)
+        try await write { db, queue in
+            // The server reopens the sub-tasks completed with it and any completed parents; so does the phone.
+            let rows = try db.tasks.inProject(task.projectId)
+            let alongside = (cascaded(rows, with: task, completing: false) + completedAncestors(rows, of: task))
+                .map { item in item.with { $0.isCompleted = false; $0.completedAt = nil } }
             // A completion that hasn't gone out yet is simply taken back.
-            guard let queued = try db.changes.forTask(task.id).last(where: { $0.kind == .complete && $0.failure == nil }) else { return false }
-            try db.changes.delete(queued.seq)
-            try db.tasks.upsert([task.withFields(JSONObject.parse(queued.base))])
-            try Self.reopenLocally(db, alongside)
-            return true
-        }
-        if taken { return }
-        try await write(task, .reopen, ["completed": .bool(false)], "Reopen “\(task.content)”", base: task.baseFor(["completed"])) { db in
-            let alongside = try db.descendants(task.id).filter(\.isCompleted).map(\.id) + Self.completedAncestors(db, task)
-            try db.tasks.upsert([task.with { $0.isCompleted = false; $0.completedAt = nil }])
-            try Self.reopenLocally(db, alongside)
+            if let queued = try db.changes.forTask(task.id).last(where: { $0.kind == .complete && $0.failure == nil && !$0.attempted }) {
+                try db.changes.delete(queued.seq)
+                try db.tasks.upsert([task.withFields(JSONObject.parse(queued.base))] + alongside)
+                return
+            }
+            _ = try queue(Self.change(task, .reopen, ["completed": .bool(false)], "Reopen “\(task.content)”", base: task.baseFor(["completed"])))
+            try db.tasks.upsert([task.with { $0.isCompleted = false; $0.completedAt = nil }] + alongside)
         }
     }
 
@@ -359,17 +444,23 @@ public final class TaskWrites: Sendable {
         let body: JSONObject = ["sectionId": JSON(sectionId), "parentId": JSON(parentId), "afterId": JSON(after)]
         try await write(task, .place, body, "Move “\(task.content)”", base: task.baseFor(["sectionId", "parentId"])) { db in
             let descendants = try db.descendants(task.id)
+            // A sub-task is in its parent's section.
+            let parent = try parentId.flatMap { try db.tasks.get($0) }
+            let section = parent != nil ? parent!.sectionId : sectionId
             try db.tasks.upsert(
-                [task.with { $0.sectionId = sectionId; $0.parentId = parentId; $0.order = order }] +
-                    descendants.map { child in child.with { $0.sectionId = sectionId } }
+                [task.with { $0.sectionId = section; $0.parentId = parentId; $0.order = order }] +
+                    descendants.map { child in child.with { $0.sectionId = section } }
             )
         }
     }
 
     public func update(_ task: TaskEntity, _ edit: TaskEdit) async throws {
         let body = edit.toJSON()
+        let zone = zone()
         try await write(task, .update, body, "Edit “\(task.content)”", base: task.baseFor(body.keys)) { db in
-            try db.tasks.upsert([edit.applied(to: task)])
+            let edited = edit.applied(to: task)
+            try db.tasks.upsert([edited])
+            if edit.dueDate != nil || edit.dueTime != nil { try db.moveReminders(of: edited, zone: zone) }
         }
         if edit.dueDate != nil || edit.dueTime != nil { await dismissReminders([task.id]) }
     }
@@ -383,7 +474,6 @@ public final class TaskWrites: Sendable {
 
     /// Moves a task and its sub-tasks to Trash, as the server does.
     public func delete(_ task: TaskEntity) async throws -> Deletion {
-        let now = nowInstant()
         let result = Mutex<(dropped: [PendingChange], descendants: [TaskEntity])>(([], []))
         // Queued changes to tasks the server never had are dropped: nothing needs sending.
         let dropUnsent: @Sendable (Database) throws -> Void = { db in
@@ -393,6 +483,7 @@ public final class TaskWrites: Sendable {
                 dropped += try db.changes.forTask(unsent.id)
                 try db.changes.deleteFrom(unsent.id, fromSeq: 0)
             }
+            let now = deletionTime(subtree(try db.tasks.inProject(task.projectId), of: task.id))
             try db.tasks.upsert(([task] + descendants).map { item in item.with { $0.deletedAt = now } })
             result.withLock { $0 = (dropped, descendants) }
         }
@@ -430,28 +521,20 @@ public final class TaskWrites: Sendable {
         if !deletion.dropped.isEmpty { requestSync() }
     }
 
-    /// Brings a task back from Trash with the sub-tasks that went with it. One the server never had
-    /// is created again, since its create was dropped when it was deleted.
+    /// Brings a task back from Trash with the sub-tasks that went with it. The ones the server never
+    /// had are created again, since their creates were dropped when they were deleted.
     public func restore(_ task: TaskEntity) async throws {
-        let back = try await db.read { db -> [TaskEntity] in
-            var subtree: [TaskEntity] = []
-            var level = try db.tasks.deletedChildren(task.id)
-            while !level.isEmpty {
-                subtree += level
-                level = try level.flatMap { try db.tasks.deletedChildren($0.id) }
-            }
-            return ([task] + subtree).map { item in item.with { $0.deletedAt = nil } }
+        let sending = connected()
+        try await write { db, queue in
+            let rows = try db.tasks.inProject(task.projectId)
+            // Its place, unless a sibling that stayed has it by now.
+            let taken = rows.filter { $0.deletedAt == nil && $0.parentId == task.parentId && (task.parentId != nil || $0.sectionId == task.sectionId) }.map(\.order)
+            let order = taken.contains(task.order) ? keyAfter(taken) : task.order
+            let back = ([task.with { $0.order = order }] + deletedTogether(rows, with: task)).map { item in item.with { $0.deletedAt = nil } }
+            try db.tasks.upsert(back)
+            if !task.id.isLocalId { _ = try queue(Self.change(task, .restore, JSONObject(), "Restore “\(task.content)”")) }
+            if sending { try Self.queueCreates(db, back.filter(\.id.isLocalId)) }
         }
-        if task.id.isLocalId {
-            let queue = connected()
-            try await db.write { db in
-                try db.tasks.upsert(back)
-                if queue { try Self.queueCreates(db, back) }
-            }
-            if queue { requestSync() }
-            return
-        }
-        try await write(task, .restore, JSONObject(), "Restore “\(task.content)”") { try $0.tasks.upsert(back) }
     }
 
     /// Reads [text] as the server would and adds the task at the end of where it goes: the project
@@ -464,33 +547,33 @@ public final class TaskWrites: Sendable {
         let todayISO = today().iso
         let queue = connected()
         let format = dateFormat()
-        let (task, reminderAt) = try await db.write { db -> (TaskEntity, String?) in
-            let projects = try db.projects.all()
+        let (task, parsed) = try await db.write { db -> (TaskEntity, QuickAddParse) in
+            let projects = try db.projects.all().filter { $0.isOpen && $0.access.canEdit }
             let labels = try db.labels.all()
-            let parsed = parseQuickAdd(text, today: todayISO, projectNames: projects.map(\.name), labelNames: labels.map(\.name), dateFormat: format)
+            // A sub-task always goes in its parent's project, so the text can't name another.
+            let parsed = parseQuickAdd(text, today: todayISO, projectNames: parentId == nil ? projects.map(\.name) : [], labelNames: labels.map(\.name), dateFormat: format)
             let named = parsed.projectName.flatMap { name in projects.first { $0.name.lowercased() == name.lowercased() } }
             let picked = picks.projectId.flatMap { id in projects.first { $0.id == id } }
             let project = try picked ?? named ?? projects.first { $0.id == projectId } ?? db.inbox()
             // Naming or picking another place takes the task out of the section or parent it was added from.
             let here = project.id == projectId && (picked == nil || picks.sectionId == sectionId)
-            let section = picked != nil ? picks.sectionId : here ? sectionId : nil
-            let parent = here ? parentId : nil
+            let parent = try here ? parentId.flatMap { try db.tasks.get($0) } : nil
+            let section = parent != nil ? parent!.sectionId : picked != nil ? picks.sectionId : here ? sectionId : nil
             let task = quickAddTask(
                 parsed, picks: picks, labels: labels, today: todayISO,
-                id: newLocalId(), projectId: project.id, sectionId: section, parentId: parent,
-                order: try db.orderAtEnd(projectId: project.id, sectionId: section, parentId: parent)
+                id: newLocalId(), projectId: project.id, sectionId: section, parentId: parent?.id,
+                order: try db.orderAtEnd(projectId: project.id, sectionId: section, parentId: parent?.id)
             )
             try db.tasks.upsert([task])
             // In the same transaction, so nothing ever sees the new task without its queued create.
             if queue { try Self.queueCreates(db, [task]) }
-            return (task, parsed.reminderAt)
+            return (task, parsed)
         }
         if queue { requestSync() }
-        var reminders: [Int64] = []
-        for at in [reminderAt.flatMap { localTimeToMillis($0, zone: reminderZone()) }].compactMap({ $0 }) + picks.reminders where !reminders.contains(at) {
-            reminders.append(at)
-        }
-        for at in reminders { try await remind(task, at) }
+        let typed = [parsed.reminderAt.flatMap { localTimeToMillis($0, zone: reminderZone()) }.map(ReminderPick.at), parsed.reminderOffset.map(ReminderPick.before)].compactMap(\.self)
+        var reminders: [ReminderPick] = []
+        for pick in typed + picks.reminders where !reminders.contains(pick) { reminders.append(pick) }
+        for pick in reminders { try await remind(task, pick) }
         return task
     }
 
@@ -512,22 +595,27 @@ public final class TaskWrites: Sendable {
     private static func queueCreates(_ db: Database, _ tasks: [TaskEntity]) throws {
         let (creates, completes) = uploadOrder(tasks)
         for task in creates { try queueCreate(db, task) }
-        for task in completes {
-            try db.changes.add(PendingChange(taskId: task.id, kind: .complete, body: #"{"completed":true}"#, summary: "Complete “\(task.content)”", base: #"{"completed":false}"#))
+        // After every create, since a task can wait for one made after it.
+        for task in creates where !task.blockedBy.isEmpty {
+            let base = task.with { $0.blockedBy = [] }.baseFor(["blockedBy"])
+            try db.changes.add(change(task, .update, TaskEdit(blockedBy: task.blockedBy).toJSON(), "Edit “\(task.content)”", base: base))
         }
+        for task in completes { try db.changes.add(completion(task.with { $0.isCompleted = false })) }
     }
 
     private static func queueCreate(_ db: Database, _ task: TaskEntity) throws {
         var body = JSONObject()
         body["projectId"] = .string(task.projectId)
         if let parentId = task.parentId { body["parentId"] = .string(parentId) }
-        if let sectionId = task.sectionId { body["sectionId"] = .string(sectionId) }
+        // Under a parent the server puts a task in the parent's section.
+        if let sectionId = task.sectionId, task.parentId == nil { body["sectionId"] = .string(sectionId) }
         body["content"] = .string(task.content)
         if !task.description.isEmpty { body["description"] = .string(task.description) }
         body["priority"] = .int(task.priority)
         if let dueDate = task.dueDate { body["dueDate"] = .string(dueDate) }
         if let dueTime = task.dueTime { body["dueTime"] = .string(dueTime) }
         if let recurrence = task.recurrence { body["recurrence"] = .string(recurrence) }
+        if let end = task.recurrenceEndDate { body["recurrenceEndDate"] = .string(end) }
         if let deadline = task.deadlineDate { body["deadlineDate"] = .string(deadline) }
         if let duration = task.durationMinutes { body["durationMinutes"] = .int(duration) }
         try db.changes.add(PendingChange(taskId: task.id, kind: .create, body: body.text, summary: "Add “\(task.content)”", idempotencyKey: UUID().uuidString.lowercased()))
@@ -590,6 +678,7 @@ public final class Outbox: Sendable {
             // Task details fetch a task's comments and reminders again when they open.
             case .comment: try db.comments.delete(change.taskId)
             case .reminder: try db.reminders.delete(change.taskId)
+            case .filter: try db.filters.delete(change.taskId)
             }
         }
         guard change.target == .task, !local else { return }
@@ -617,7 +706,12 @@ public final class Outbox: Sendable {
                 for change in mine {
                     let base = JSONObject.parse(change.base)
                     if !base.keys.contains(where: theirs.contains) { continue }
-                    try db.changes.update(change.with { $0.base = base.merging(theirs.filterKeys(base.contains)).text })
+                    // The server skips a completion of a date the task isn't on, so this one completes theirs.
+                    var body = JSONObject.parse(change.body)
+                    let moved = body.contains("occurrence") && theirs["dueDate"]?.stringValue != nil
+                    if moved { body["occurrence"] = theirs["dueDate"] }
+                    let kept = moved ? body.text : change.body
+                    try db.changes.update(change.with { $0.body = kept; $0.base = base.merging(theirs.filterKeys(base.contains)).text })
                 }
             }
             try db.conflicts.delete(conflict.taskId)
@@ -668,6 +762,7 @@ public final class Outbox: Sendable {
         case .task:
             try db.tasks.renameId(localId, serverId)
             try db.tasks.renameParent(localId, serverId)
+            try db.tasks.renameBlocker(localId, serverId)
             try db.comments.renameTask(localId, serverId)
             try db.reminders.renameTask(localId, serverId)
             try db.renamedIds.add(localId, serverId)
@@ -688,6 +783,8 @@ public final class Outbox: Sendable {
         case .reminder:
             try db.reminders.renameId(localId, serverId)
             try db.renamedIds.add(localId, serverId)
+        case .filter:
+            try db.filters.renameId(localId, serverId)
         }
         try db.changes.renameTask(localId, serverId)
         try db.changes.replaceInBodies("\"\(localId)\"", "\"\(serverId)\"")
@@ -701,7 +798,11 @@ public final class Outbox: Sendable {
             case (.task, .create): return .sent(createdId: try await api.createTask(idempotencyKey: change.idempotencyKey ?? UUID().uuidString, body: body).id)
             case (.task, .delete): try await api.deleteTask(id)
             case (.task, .restore): try await api.restoreTask(id)
-            case (.task, _): try await api.updateTask(id, body: body)
+            case (.task, _):
+                if change.kind == .complete, !change.attempted, JSONObject.parse(body).contains("occurrence") {
+                    try await db.write { try $0.changes.setAttempted(change.seq) }
+                }
+                try await api.updateTask(id, body: body)
             case (.project, .create): return .sent(createdId: try await api.createProject(idempotencyKey: change.idempotencyKey, body: body).id)
             case (.project, .delete): try await api.deleteProject(id)
             case (.project, .restore): try await api.restoreProject(id)
@@ -715,19 +816,38 @@ public final class Outbox: Sendable {
             case (.comment, .create): return .sent(createdId: try await api.createComment(body: body).id)
             case (.comment, .delete): try await api.deleteComment(id)
             case (.comment, _): try await api.updateComment(id, body: body)
-            case (.reminder, .create): return .sent(createdId: try await api.createReminder(body: body).id)
+            case (.reminder, .create): return .sent(createdId: try await createReminder(api, change).id)
             case (.reminder, .delete): try await api.deleteReminder(id)
             case (.reminder, _):
                 // Marking one seen that's gone from the server isn't worth asking about.
                 do {
                     try await api.updateReminder(id, body: body)
                 } catch let error as HTTPError where error.status == 404 {}
+            case (.filter, .create): return .sent(createdId: try await api.createFilter(idempotencyKey: change.idempotencyKey, body: body).id)
+            case (.filter, .delete): try await api.deleteFilter(id)
+            case (.filter, _): try await api.updateFilter(id, body: body)
             }
             return .sent()
         } catch let error as HTTPError {
             return outcomeFor(change.kind, status: error.status, serverMessage: error.serverMessage, hasRetryAfter: error.retryAfter != nil)
         } catch {
             return .tryLater
+        }
+    }
+    /// Servers before relative reminders only take a time, so there the reminder rings at the one the phone worked out and stays there.
+    private func createReminder(_ api: ConatusAPI, _ change: PendingChange) async throws -> CreatedDTO {
+        do {
+            return try await api.createReminder(body: change.body)
+        } catch let error as HTTPError where error.status == 400 {
+            var body = JSONObject.parse(change.body)
+            let reminder = try await db.read { db -> ReminderEntity? in
+                guard let reminder = try db.reminders.get(change.taskId), try db.tasks.get(reminder.taskId)?.dueDate != nil else { return nil }
+                return reminder
+            }
+            guard body.contains("offsetMinutes"), let reminder else { throw error }
+            body["offsetMinutes"] = nil
+            body["remindAt"] = .string(instantString(millis: reminder.remindAt))
+            return try await api.createReminder(body: body.text)
         }
     }
 }

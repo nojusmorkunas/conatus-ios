@@ -55,8 +55,21 @@ private func text(_ token: QuickAddToken, in input: String) -> String {
         ("review every! 3 days", p("review").with { $0.dueDate = "2026-07-14"; $0.recurrence = "every! 3 days" }),
         ("sync every other monday", p("sync").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every other monday" }),
         ("do it every so often", p("do it every so often")),
-        ("x every day tomorrow", p("x tomorrow").with { $0.dueDate = "2026-07-14"; $0.recurrence = "every day" }),
-        ("x tomorrow every day", p("x every day").with { $0.dueDate = "2026-07-15" }),
+        // A date next to a repeat is when it starts, in either order.
+        ("x every day tomorrow", p("x").with { $0.dueDate = "2026-07-15"; $0.recurrence = "every day" }),
+        ("x tomorrow every day", p("x").with { $0.dueDate = "2026-07-15"; $0.recurrence = "every day" }),
+        ("pay rent 1 Aug every month at 9am", p("pay rent").with { $0.dueDate = "2026-08-01"; $0.dueTime = "09:00"; $0.recurrence = "every month" }),
+        ("water plants every 3 days starting Friday p2", p("water plants").with { $0.dueDate = "2026-07-17"; $0.recurrence = "every 3 days"; $0.priority = 2 }),
+        ("x every day starting on 20 July", p("x").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every day" }),
+        ("x every week from tomorrow", p("x").with { $0.dueDate = "2026-07-15"; $0.recurrence = "every week" }),
+        // The start moves to the first day the repeat falls on, which can be the start itself.
+        ("standup every Monday starting Friday", p("standup").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every monday" }),
+        ("standup every Monday starting 20 July", p("standup").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every monday" }),
+        ("sync 20 July every other monday", p("sync").with { $0.dueDate = "2026-07-20"; $0.recurrence = "every other monday" }),
+        // The first repeat and the first date win, and "starting" is only a date word next to a repeat.
+        ("x every day every week", p("x every week").with { $0.dueDate = "2026-07-14"; $0.recurrence = "every day" }),
+        ("x every day tomorrow Friday", p("x Friday").with { $0.dueDate = "2026-07-15"; $0.recurrence = "every day" }),
+        ("project starting Friday", p("project starting").with { $0.dueDate = "2026-07-17" }),
         ("ship today tomorrow", p("ship tomorrow").with { $0.dueDate = "2026-07-14" }),
         ("call mom tomorrow at 17:30", p("call mom").with { $0.dueDate = "2026-07-15"; $0.dueTime = "17:30" }),
         ("call mom at 9 tomorrow", p("call mom").with { $0.dueDate = "2026-07-15"; $0.dueTime = "09:00" }),
@@ -157,6 +170,17 @@ private func text(_ token: QuickAddToken, in input: String) -> String {
 @Suite struct NaturalLanguageTests {
     private func task(_ phrase: String) -> QuickAddParse { parseQuickAdd("Task \(phrase)", today: today) }
     private let empty = p("Task")
+
+    @Test(arguments: [
+        ("Call mom tomorrow at 5pm remind me 10 minutes before", p("Call mom").with { $0.dueDate = "2026-07-15"; $0.dueTime = "17:00"; $0.reminderOffset = 10 }),
+        ("Call mom remind me an hour before, tomorrow at 5pm", p("Call mom").with { $0.dueDate = "2026-07-15"; $0.dueTime = "17:00"; $0.reminderOffset = 60 }),
+        ("Call mom tomorrow remind me 2 days before", p("Call mom").with { $0.dueDate = "2026-07-15"; $0.reminderOffset = 2 * dayMinutes }),
+        // Without a date there's nothing to be before.
+        ("Task remind me 10 minutes before", p("Task remind me 10 minutes before")),
+    ])
+    func remindersBeforeTheDate(input: String, expected: QuickAddParse) {
+        #expect(parseQuickAdd(input, today: today) == expected)
+    }
 
     @Test(arguments: [
         ("at noon", "12:00"), ("at midnight", "00:00"), ("noon", "12:00"), ("at 5 pm", "17:00"), ("at 3:00 PM", "15:00"),

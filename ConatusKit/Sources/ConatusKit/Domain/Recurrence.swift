@@ -196,11 +196,13 @@ private func floorDiv(_ a: Int, _ b: Int) -> Int {
 
 /// The next due date: after [from] and never in the past, so an overdue task catches up instead
 /// of replaying old dates. Month and year steps count from [from], so a clamped 28 February
-/// doesn't move a 31st anchor for good. "every!" rules count from [today], the completion day.
-public func nextOccurrence(_ rule: String, from: String, today: String) throws -> String {
+/// doesn't move a 31st anchor for good. [recurrenceDay] is that anchor when [from] itself was clamped.
+/// "every!" rules count from [today], the completion day.
+public func nextOccurrence(_ rule: String, from: String, today: String, recurrenceDay: Int? = nil) throws -> String {
     guard let canonical = parseRecurrence(rule) else { throw RecurrenceError.unsupported(rule) }
     let words = canonical.components(separatedBy: " ")
     let start = try date(words[0] == "every!" ? today : from)
+    let anchor = words[0] == "every!" ? start.day : recurrenceDay ?? start.day
     let now = try date(today)
     let floor = max(start, now)
 
@@ -283,17 +285,33 @@ public func nextOccurrence(_ rule: String, from: String, today: String) throws -
     }
     var step = first
     while true {
-        let candidate = months > 0 ? start.plusMonths(step * months) : start.plusDays(step * days)
+        var candidate = months > 0 ? start.plusMonths(step * months) : start.plusDays(step * days)
+        if months > 0 { candidate = candidate.withDayOfMonth(min(anchor, candidate.lengthOfMonth)) }
         if candidate > floor { return candidate.iso }
         step += 1
     }
 }
 
 /// End dates are inclusive. Nil means the repeating task has had its last run.
-public func nextOccurrenceWithinEnd(_ rule: String, from: String, today: String, endDate: String?) throws -> String? {
-    let next = try nextOccurrence(rule, from: from, today: today)
+public func nextOccurrenceWithinEnd(_ rule: String, from: String, today: String, endDate: String?, recurrenceDay: Int? = nil) throws -> String? {
+    let next = try nextOccurrence(rule, from: from, today: today, recurrenceDay: recurrenceDay)
     if let endDate, next > endDate { return nil }
     return next
+}
+
+/// A repeating task's next date, and the day of the month it goes back to when that one was too short for it.
+public struct NextDate: Equatable, Sendable {
+    public var dueDate: String
+    public var recurrenceDay: Int?
+}
+
+private let monthsOrYears = Rx("^every (\\d+ )?(month|year)s?$")
+
+public func nextDate(_ rule: String, from: String, today: String, endDate: String?, recurrenceDay: Int?) throws -> NextDate? {
+    guard let dueDate = try nextOccurrenceWithinEnd(rule, from: from, today: today, endDate: endDate, recurrenceDay: recurrenceDay) else { return nil }
+    let wanted = try recurrenceDay ?? date(from).day
+    let clamped = try monthsOrYears.matches(parseRecurrence(rule) ?? "") && date(dueDate).day < wanted
+    return NextDate(dueDate: dueDate, recurrenceDay: clamped ? wanted : nil)
 }
 
 private let intervalRule = Rx("^every!? (\\d+ )?(day|week|month|year)s?$")
@@ -302,6 +320,11 @@ private let intervalRule = Rx("^every!? (\\d+ )?(day|week|month|year)s?$")
 public func firstOccurrence(_ rule: String, today: String) throws -> String {
     guard let canonical = parseRecurrence(rule) else { throw RecurrenceError.unsupported(rule) }
     return intervalRule.matches(canonical) ? today : try nextOccurrence(canonical, from: today, today: today)
+}
+
+/// The date a rule starts on when a start date was given with it: that date when it fits the rule, else the next one that does.
+public func firstOccurrenceFrom(_ rule: String, start: String) throws -> String {
+    max(start, try firstOccurrence(rule, today: date(start).minusDays(1).iso))
 }
 
 // MARK: The repeat picker

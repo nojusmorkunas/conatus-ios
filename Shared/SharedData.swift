@@ -56,9 +56,10 @@ nonisolated enum SharedData {
         TaskWrites(
             db: db, connected: { store.connected }, today: { store.today() }, requestSync: {}, dateFormat: { store.datePrefs.format },
             dismissReminders: { ids in await clearNotifications(taskIds: ids, db: db) },
-            // Reminders go by the phone's clock, whatever the account's time zone.
-            remind: { task, at in
-                try await NoteWrites(db: db, connected: { store.connected }, requestSync: {}).addReminder(taskId: task.id, at: at)
+            // Reminders at a time go by the phone's clock, those before the date by the account's time zone.
+            zone: { zoneOf(store.timezone) },
+            remind: { task, pick in
+                try await NoteWrites(db: db, connected: { store.connected }, requestSync: {}, zone: { zoneOf(store.timezone) }).addReminder(taskId: task.id, pick)
             }
         )
     }

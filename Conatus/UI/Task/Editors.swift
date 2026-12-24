@@ -477,7 +477,7 @@ struct LabelsEditor: View {
 struct RemindersEditor: View {
     let task: TaskEntity
     let reminders: [ReminderEntity]
-    var onAdd: ((Int64) -> Void)?
+    var onAdd: ((ReminderPick) -> Void)?
     var onRemove: ((ReminderEntity) -> Void)?
 
     @Environment(AppModel.self) private var model
@@ -489,12 +489,11 @@ struct RemindersEditor: View {
     @State private var denied = false
 
     var body: some View {
-        // Reminders go by the phone's clock, the one the person setting them is looking at, whatever the account's time zone.
+        // A reminder at a time goes by the phone's clock, the one the person setting it is looking at. One set
+        // before the task's date follows it, in the account's time zone, as the server counts it.
         let zone = TimeZone.current
         let format = model.datePrefs.format
-        let choices = reminderChoices(
-            dueDate: task.dueDate, dueTime: task.dueTime, zone: zone, now: nowMillis(), existing: Set(reminders.map(\.remindAt))
-        ) { timeLabel($0, use24Hour: DueText.use24Hour) }
+        let choices = reminderChoices(dueDate: task.dueDate, dueTime: task.dueTime, zone: model.zone, now: nowMillis(), existing: reminders)
         NavigationStack {
             List {
                 if denied {
@@ -510,22 +509,23 @@ struct RemindersEditor: View {
                 if !reminders.isEmpty {
                     Section {
                         ForEach(reminders) { reminder in
+                            let label = reminderLabel(reminder, format: format, hasTime: task.dueTime != nil)
                             HStack {
                                 Image(systemName: "alarm").foregroundStyle(Palette.muted)
-                                Text(momentLabel(reminder.remindAt, zone: zone, format: format))
+                                Text(label)
                                 Spacer()
                                 Button { remove(reminder) } label: {
                                     Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.onSurfaceVariant)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Remove the reminder for \(momentLabel(reminder.remindAt, zone: zone, format: format))")
+                                .accessibilityLabel("Remove the reminder: \(label)")
                             }
                         }
                     }
                 }
                 Section {
-                    ForEach(choices, id: \.at) { choice in
-                        Button { add(choice.at) } label: {
+                    ForEach(choices, id: \.minutes) { choice in
+                        Button { add(.before(choice.minutes)) } label: {
                             HStack {
                                 Text(choice.label).foregroundStyle(Palette.onSurface)
                                 Spacer()
@@ -540,7 +540,7 @@ struct RemindersEditor: View {
                         DatePicker("Time", selection: $pickedTime, displayedComponents: .hourAndMinute)
                         let combined = combinedReminderDate(zone: zone)
                         Button("Add this reminder") {
-                            add(Int64(combined.timeIntervalSince1970 * 1000))
+                            add(.at(Int64(combined.timeIntervalSince1970 * 1000)))
                             picking = false
                         }
                         .disabled(combined <= Date())
@@ -580,11 +580,11 @@ struct RemindersEditor: View {
         return calendar.date(from: components) ?? pickedTime
     }
 
-    private func add(_ millis: Int64) {
+    private func add(_ pick: ReminderPick) {
         Task {
             denied = !(await model.container.reminders.requestPermission())
-            if let onAdd { return onAdd(millis) }
-            try? await model.container.notes.addReminder(taskId: task.id, at: millis)
+            if let onAdd { return onAdd(pick) }
+            try? await model.container.notes.addReminder(taskId: task.id, pick)
             await model.container.reminders.reschedule()
         }
     }
@@ -614,7 +614,8 @@ struct CommentList: View {
     var body: some View {
         let problem = tooLong(text, limit: MaxLength.comment)
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeading(title: "Comments", count: comments.isEmpty ? nil : comments.count)
+            // Someone who can only read has no use for the heading of an empty list.
+            if canComment || !comments.isEmpty { SectionHeading(title: "Comments", count: comments.isEmpty ? nil : comments.count) }
             ForEach(comments) { comment in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -624,7 +625,7 @@ struct CommentList: View {
                     }
                     Spacer()
                     // A comment is the user's own when it's theirs on the server, or written here before one.
-                    if comment.userId == nil || comment.userId == me {
+                    if canComment && (comment.userId == nil || comment.userId == me) {
                         Menu {
                             Button("Edit") { editing = comment }
                             Button("Delete", role: .destructive) { deleting = comment }
@@ -730,11 +731,12 @@ struct ProjectCommentsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var comments: [CommentEntity] = []
+    @State private var canComment = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                CommentList(comments: comments, me: model.userId, zone: model.zone, canComment: true) { text in
+                CommentList(comments: comments, me: model.userId, zone: model.zone, canComment: canComment) { text in
                     Task { try? await model.container.notes.addComment(taskId: nil, projectId: projectId, content: text, userId: model.userId) }
                 }
                 .padding(16)
@@ -745,7 +747,10 @@ struct ProjectCommentsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .tint(Palette.primary)
-        .observing(model.db, id: projectId, { db in try db.comments.forProject(projectId) }) { comments = $0 }
+        .observing(model.db, id: projectId, { db in (try db.comments.forProject(projectId), try db.projects.get(projectId)?.access.canComment ?? false) }) {
+            comments = $0.0
+            canComment = $0.1
+        }
         .task { await model.container.sync.refreshNotes(projectId: projectId) }
     }
 }

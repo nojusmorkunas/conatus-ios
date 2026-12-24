@@ -14,8 +14,12 @@ public struct ProjectItem: Hashable, Sendable, Identifiable {
     public var isFavorite: Bool
     public var open: Int
     public var icon: String?
+    /** What the user may do in it. */
+    public var access: Role
 
-    public init(id: String, name: String, color: String, parentId: String?, isInbox: Bool, isFavorite: Bool = false, open: Int, icon: String? = nil) {
+    public init(
+        id: String, name: String, color: String, parentId: String?, isInbox: Bool, isFavorite: Bool = false, open: Int, icon: String? = nil, access: Role = .owner
+    ) {
         self.id = id
         self.name = name
         self.color = color
@@ -24,6 +28,7 @@ public struct ProjectItem: Hashable, Sendable, Identifiable {
         self.isFavorite = isFavorite
         self.open = open
         self.icon = icon
+        self.access = access
     }
 }
 
@@ -59,6 +64,17 @@ public struct TaskRow: Hashable, Sendable, Identifiable {
     public var done: Bool
     public var sync: SyncMark
     public var parentId: String?
+    /** The names of the open tasks this one waits for. */
+    public var blockedBy: [String] = []
+
+    /** What the user may do with it, by their role in its project. */
+    public var canEdit: Bool { project?.access.canEdit ?? true }
+    public var canComment: Bool { project?.access.canComment ?? true }
+
+    /** "Blocked by Buy paint" or "Blocked by 2 tasks", or nil when it can start. */
+    public var blocked: String? {
+        blockedBy.isEmpty ? nil : blockedBy.count == 1 ? "Blocked by \(blockedBy[0])" : "Blocked by \(blockedBy.count) tasks"
+    }
 }
 
 /** A conflict with the task as the phone has it, for showing both versions. */
@@ -86,19 +102,41 @@ struct Queue {
     }
 }
 
+/** What rows take from the tasks they wait for: the names of the open ones, and which tasks have nothing left to wait for. */
+struct Waiting {
+    var blockers: [String: [String]] = [:]
+    var unblocked: Set<String> = []
+
+    init() {}
+
+    init(_ db: Database) throws {
+        let waiting = try db.tasks.withBlockers()
+        let byId = Dictionary(try db.tasks.byIds(Array(Set(waiting.flatMap(\.blockedBy)))).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for task in waiting {
+            let open = openBlockers(of: task, in: byId)
+            if !open.isEmpty { blockers[task.id] = open.map(\.content) }
+            if isUnblocked(task, in: byId) { unblocked.insert(task.id) }
+        }
+    }
+}
+
 /** Everything a list needs to turn tasks into rows, read in one go. */
 public struct RowLookups: Sendable {
     /** Projects not archived or in Trash, with their open counts, in order. */
     public let projects: [ProjectItem]
     public let labels: [LabelEntity]
+    public let filters: [FilterEntity]
     let subtasks: [String: SubtaskCount]
+    let waiting: Waiting
     let queue: Queue
     let projectsById: [String: ProjectItem]
     let labelsById: [String: LabelEntity]
 
-    init(projects: [ProjectItem], labels: [LabelEntity], subtasks: [SubtaskCount], queue: Queue) {
+    init(projects: [ProjectItem], labels: [LabelEntity] = [], filters: [FilterEntity] = [], subtasks: [SubtaskCount] = [], waiting: Waiting = Waiting(), queue: Queue = Queue(changes: [], conflicts: [])) {
         self.projects = projects
         self.labels = labels
+        self.filters = filters
+        self.waiting = waiting
         self.subtasks = Dictionary(subtasks.map { ($0.parentId, $0) }, uniquingKeysWith: { first, _ in first })
         self.queue = queue
         projectsById = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -113,7 +151,8 @@ public struct RowLookups: Sendable {
             deadline: task.deadlineDate.flatMap(LocalDate.init(iso:)), minutes: task.durationMinutes, comments: task.commentCount,
             subtasksDone: counts?.done ?? 0, subtasksTotal: counts?.total ?? 0,
             labels: task.labelIds.compactMap { labelsById[$0] }.map { LabelItem(id: $0.id, name: $0.name, color: $0.color) },
-            project: projectsById[task.projectId], done: task.isCompleted, sync: queue.mark(task.id), parentId: task.parentId
+            project: projectsById[task.projectId], done: task.isCompleted, sync: queue.mark(task.id), parentId: task.parentId,
+            blockedBy: waiting.blockers[task.id] ?? []
         )
     }
 
@@ -122,15 +161,19 @@ public struct RowLookups: Sendable {
     /// Reads them all in one transaction.
     public static func fetch(_ db: Database) throws -> RowLookups {
         let open = Dictionary(try db.tasks.openCounts().map { ($0.projectId, $0.open) }, uniquingKeysWith: { first, _ in first })
-        let projects = try db.projects.all().filter { !$0.isArchived && $0.deletedAt == nil }.map { project in
-            ProjectItem(
-                id: project.id, name: project.name, color: project.color, parentId: project.parentId, isInbox: project.isInbox,
-                isFavorite: project.isFavorite, open: open[project.id] ?? 0, icon: project.icon
-            )
-        }
         return RowLookups(
-            projects: projects, labels: try db.labels.all(), subtasks: try db.tasks.subtaskCounts(),
+            projects: try projectItems(db, open: open), labels: try db.labels.all(), filters: try db.filters.all(),
+            subtasks: try db.tasks.subtaskCounts(), waiting: try Waiting(db),
             queue: Queue(changes: try db.changes.all(), conflicts: try db.conflicts.all())
+        )
+    }
+}
+
+private func projectItems(_ db: Database, open: [String: Int] = [:]) throws -> [ProjectItem] {
+    try db.projects.all().filter(\.isOpen).map { project in
+        ProjectItem(
+            id: project.id, name: project.name, color: project.color, parentId: project.parentId, isInbox: project.isInbox,
+            isFavorite: project.isFavorite, open: open[project.id] ?? 0, icon: project.icon, access: project.access
         )
     }
 }
@@ -193,34 +236,50 @@ public func treeOf(_ tasks: [TaskEntity]) -> [(task: TaskEntity, depth: Int)] {
     return out
 }
 
-/** What a project or label page shows. */
+/** What a project, label or filter page shows. */
 public struct ListState: Sendable {
     public var today: LocalDate
     public var project: ProjectEntity?
     public var label: LabelEntity?
+    public var filter: FilterEntity?
+    /** What's wrong with the filter's query, when this version can't read it. */
+    public var filterProblem: String?
     public var groups: [SectionGroup]
     public var archivedSections: [SectionEntity]
     public var board: Bool
     public var lookups: RowLookups
     public var allProjects: [ProjectEntity]
 
-    public var title: String { project?.name ?? label?.name ?? "" }
+    public var title: String { project?.name ?? label?.name ?? filter?.name ?? "" }
+    /** Whether tasks and sections can be added and moved here. */
+    public var canEdit: Bool { project?.access.canEdit == true }
     public var sections: [SectionEntity] { groups.compactMap(\.section) }
 
-    /// Reads a project's page ([projectId]) or a label's ([labelId]).
-    public static func fetch(_ db: Database, projectId: String?, labelId: String?, today: LocalDate, board: Set<String>) throws -> ListState {
+    /// Reads a project's page ([projectId]), a label's ([labelId]) or a filter's ([filterId]), which also needs who the user is
+    /// ([me]) and whether they write the month first.
+    public static func fetch(
+        _ db: Database, projectId: String? = nil, labelId: String? = nil, filterId: String? = nil, today: LocalDate, board: Set<String> = [],
+        me: String? = nil, monthFirst: Bool = false
+    ) throws -> ListState {
         let lookups = try RowLookups.fetch(db)
         let allProjects = try db.projects.all()
         func tree(_ tasks: [TaskEntity]) -> [TreeRow] {
             treeOf(tasks).map { TreeRow(row: lookups.row($0.task), task: $0.task, depth: $0.depth) }
         }
-        if let labelId {
-            // A label gathers tasks from every project: by date, then as they come.
-            let tasks = try db.tasks.openWithLabel(labelId).stableSorted { a, b in
+        if labelId != nil || filterId != nil {
+            let filter = filterId.flatMap { id in lookups.filters.first { $0.id == id } }
+            var matches: TaskFilter?
+            var problem: String?
+            do throws(FilterError) { matches = try filter.map { filter throws(FilterError) in try parseFilter(filter.query) } } catch { problem = error.message }
+            // A label or filter gathers tasks from every project: by date, then as they come.
+            let found = if let labelId { try db.tasks.openWithLabel(labelId) } else {
+                try matches.map { try lookups.matching($0, db, day: FilterDay(today: today.iso, monthFirst: monthFirst), me: me) } ?? []
+            }
+            let tasks = found.stableSorted { a, b in
                 ((a.dueDate == nil ? 1 : 0), a.dueDate ?? "", a.order) < ((b.dueDate == nil ? 1 : 0), b.dueDate ?? "", b.order)
             }
             return ListState(
-                today: today, project: nil, label: try db.labels.get(labelId),
+                today: today, project: nil, label: try labelId.flatMap { try db.labels.get($0) }, filter: filter, filterProblem: problem,
                 groups: [SectionGroup(section: nil, rows: tasks.map { TreeRow(row: lookups.row($0), task: $0, depth: 0) })],
                 archivedSections: [], board: false, lookups: lookups, allProjects: allProjects
             )
@@ -239,6 +298,20 @@ public struct ListState: Sendable {
             today: today, project: try db.projects.get(id), label: nil, groups: groups,
             archivedSections: sections.filter(\.isArchived), board: board.contains(id), lookups: lookups, allProjects: allProjects
         )
+    }
+}
+
+private extension RowLookups {
+    /// The open tasks a filter matches, as on the web.
+    func matching(_ filter: TaskFilter, _ db: Database, day: FilterDay, me: String?) throws -> [TaskEntity] {
+        try db.tasks.open().filter { task in
+            filter(FilterableTask(
+                dueDate: task.dueDate, priority: task.priority, projectName: projectsById[task.projectId]?.name ?? "",
+                labelNames: task.labelIds.compactMap { labelsById[$0]?.name },
+                blocked: waiting.blockers[task.id] != nil, unblocked: waiting.unblocked.contains(task.id),
+                assigned: task.assigneeId.map { $0 == me ? "me" : "others" }
+            ), day)
+        }
     }
 }
 
@@ -269,7 +342,8 @@ public struct QuickAddLookups: Sendable {
     public var labelNames: [String]
 
     public static func fetch(_ db: Database) throws -> QuickAddLookups {
-        let projects = try db.projects.all().filter { !$0.isArchived && $0.deletedAt == nil }.map(\.name)
+        // A task can only go where the user may add one.
+        let projects = try db.projects.all().filter { $0.isOpen && $0.access.canEdit }.map(\.name)
         let labels = try db.labels.all().map(\.name)
         return QuickAddLookups(projectNames: projects, labelNames: labels)
     }
@@ -284,8 +358,7 @@ public struct WidgetTodayState: Sendable {
         let groups = groupToday(try db.tasks.dueBy(today.iso), today: today)
         let combined = groups.overdue + groups.today
         let slice = Array(combined.prefix(max(0, limit)))
-        let empty = Queue(changes: [], conflicts: [])
-        let lookups = RowLookups(projects: [], labels: [], subtasks: [], queue: empty)
+        let lookups = RowLookups(projects: try projectItems(db))
         return WidgetTodayState(rows: slice.map(lookups.row), open: combined.count)
     }
 }
@@ -359,10 +432,12 @@ public struct UpcomingState: Sendable {
 public struct SearchState: Sendable {
     public var projects: [ProjectItem]
     public var labels: [LabelEntity]
+    public var filters: [FilterEntity]
     public var open: [TaskRow]
     public var done: [TaskRow]
 
-    public static let empty = SearchState(projects: [], labels: [], open: [], done: [])
+    public static let empty = SearchState(projects: [], labels: [], filters: [], open: [], done: [])
+    public var isEmpty: Bool { projects.isEmpty && labels.isEmpty && filters.isEmpty && open.isEmpty && done.isEmpty }
 
     public static func fetch(_ db: Database, query: String) throws -> SearchState {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -372,6 +447,7 @@ public struct SearchState: Sendable {
         return SearchState(
             projects: lookups.projects.filter { $0.name.localizedCaseInsensitiveContains(q) },
             labels: lookups.labels.filter { $0.name.localizedCaseInsensitiveContains(q) },
+            filters: lookups.filters.filter { $0.name.localizedCaseInsensitiveContains(q) },
             open: tasks.filter { !$0.isCompleted }.map(lookups.row),
             done: tasks.filter(\.isCompleted).map(lookups.row)
         )
@@ -389,10 +465,11 @@ public func fetchCompleted(_ db: Database, today: LocalDate, zone: TimeZone) thr
     return days
 }
 
-/** A task in Trash, with the name of its project. */
+/** A task in Trash, with the name of its project. [canRestore] is false when the user can only look at that project. */
 public struct TrashedTask: Hashable, Sendable, Identifiable {
     public var task: TaskEntity
     public var project: String?
+    public var canRestore: Bool
     public var id: String { task.id }
 }
 
@@ -401,8 +478,11 @@ public struct TrashState: Sendable {
     public var tasks: [TrashedTask]
 
     public static func fetch(_ db: Database) throws -> TrashState {
-        let names = Dictionary(try db.projects.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        return TrashState(projects: try db.projects.trash(), tasks: try db.tasks.trash().map { TrashedTask(task: $0, project: names[$0.projectId]) })
+        let projects = Dictionary(try db.projects.all().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return TrashState(projects: try db.projects.trash(), tasks: try db.tasks.trash().map {
+            let project = projects[$0.projectId]
+            return TrashedTask(task: $0, project: project?.name, canRestore: project?.access.canEdit ?? true)
+        })
     }
 }
 
@@ -422,45 +502,57 @@ public struct TaskDetail: Sendable {
     /** Oldest first, as on the web. */
     public var comments: [CommentEntity]
     public var reminders: [ReminderEntity]
+    /** The tasks this one waits for, done ones too, and the open ones waiting for it. */
+    public var blockers: [TaskEntity]
+    public var blocks: [TaskEntity]
 
     public static func fetch(_ db: Database, taskId: String) throws -> TaskDetail? {
         guard let task = try db.tasks.get(taskId) else { return nil }
         let lookups = try RowLookups.fetch(db)
         let changes = try db.changes.all()
+        let blockers = Dictionary(try db.tasks.byIds(task.blockedBy).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return TaskDetail(
             task: task, row: lookups.row(task), sections: try db.sections.open(),
             subtasks: try db.tasks.children(taskId).stableSorted(by: { $0.order < $1.order }).map(lookups.row),
             labels: lookups.labels, failure: changes.first { $0.taskId == taskId && $0.failure != nil },
             conflict: try db.conflicts.all().first { $0.taskId == taskId }, projects: lookups.projects,
-            comments: try db.comments.forTask(taskId), reminders: try db.reminders.forTask(taskId)
+            comments: try db.comments.forTask(taskId), reminders: try db.reminders.forTask(taskId),
+            blockers: task.blockedBy.compactMap { blockers[$0] }.filter { $0.deletedAt == nil },
+            blocks: try db.tasks.waitingFor(taskId).filter { !$0.isCompleted && $0.deletedAt == nil }
         )
     }
 }
 
 // MARK: Reminders
 
+/** One quick reminder choice: how many [minutes] before the task's date, and when that rings, in epoch milliseconds. */
 public struct ReminderChoice: Equatable, Sendable {
     public var label: String
+    public var minutes: Int
     public var at: Int64
 }
 
-/// The quick choices for a task's reminder: at its time or a little before when it has one, the
-/// morning of its day when it has only a date. Times already past or already set are left out.
-public func reminderChoices(dueDate: String?, dueTime: String?, zone: TimeZone, now: Int64, existing: Set<Int64>, timeText: (String) -> String) -> [ReminderChoice] {
-    guard let date = dueDate, LocalDate(iso: date) != nil else { return [] }
-    func at(_ time: String) -> Int64? { localTimeToMillis("\(date)T\(time)", zone: zone) }
-    let choices: [ReminderChoice]
-    if let time = dueTime, let due = at(time) {
-        choices = [
-            ReminderChoice(label: "At the time of the task", at: due),
-            ReminderChoice(label: "10 minutes before", at: due - 10 * 60_000),
-            ReminderChoice(label: "30 minutes before", at: due - 30 * 60_000),
-            ReminderChoice(label: "1 hour before", at: due - 60 * 60_000),
-        ]
-    } else if let morning = at("09:00") {
-        choices = [ReminderChoice(label: "On the day, at \(timeText("09:00"))", at: morning)]
-    } else {
-        choices = []
+/// The quick choices for a task's reminder, as on the web: at its time or before it, or the mornings
+/// up to its day when it has only a date. Ones already past or already set are left out.
+public func reminderChoices(dueDate: String?, dueTime: String?, zone: TimeZone, now: Int64, existing: [ReminderEntity]) -> [ReminderChoice] {
+    let hasTime = dueTime != nil
+    return reminderOffsets(hasTime: hasTime).compactMap { minutes in
+        guard let date = reminderTime(dueDate: dueDate, dueTime: dueTime, offsetMinutes: minutes, zone: zone) else { return nil }
+        let at = Int64(date.timeIntervalSince1970 * 1000)
+        if at <= now || existing.contains(where: { $0.offsetMinutes == minutes || $0.remindAt == at }) { return nil }
+        return ReminderChoice(label: reminderOffsetLabel(minutes, hasTime: hasTime), minutes: minutes, at: at)
     }
-    return choices.filter { $0.at > now && !existing.contains($0.at) }
+}
+
+public extension ReminderPick {
+    /// This choice as a reminder of [task], to show before the task is added. Nil for one before a date it doesn't have.
+    func reminder(of task: TaskEntity, zone: TimeZone) -> ReminderEntity? {
+        switch self {
+        case let .at(time):
+            return ReminderEntity(id: "at-\(time)", taskId: "", remindAt: time)
+        case let .before(minutes):
+            return reminderTime(dueDate: task.dueDate, dueTime: task.dueTime, offsetMinutes: minutes, zone: zone)
+                .map { ReminderEntity(id: "before-\(minutes)", taskId: "", remindAt: Int64($0.timeIntervalSince1970 * 1000), offsetMinutes: minutes) }
+        }
+    }
 }

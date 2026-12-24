@@ -9,6 +9,7 @@ struct WebLayout: View {
         case today, upcoming, search, completed, trash
         case project(String)
         case label(String)
+        case filter(String)
     }
 
     /// A task's details pushed as a page.
@@ -41,7 +42,7 @@ struct WebLayout: View {
                     .navigationDestination(for: Page.self) { page in
                         Group {
                             switch page {
-                            case .project, .label: ListPage(page: page, showsAddButton: false)
+                            case .project, .label, .filter: ListPage(page: page, showsAddButton: false)
                             case .completed: CompletedList()
                             case .trash: TrashList()
                             }
@@ -49,7 +50,7 @@ struct WebLayout: View {
                         .modifier(LayoutChrome())
                     }
                     .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-                        if !model.selection.active {
+                        if !model.selection.active, canAdd {
                             AddButton { router.open(.quickAdd(addTarget)) }.padding(.trailing, 20).padding(.bottom, 12)
                         }
                     }
@@ -82,8 +83,14 @@ struct WebLayout: View {
         }) { value in
             lookups = value.0
             todayCount = value.1
-            // A project made here took the server's id: the sidebar's selection goes with it.
-            if case let .project(id) = place, let renamed = model.container.outbox.renamedTo(id) { place = .project(renamed) }
+            // A list made here took the server's id: the sidebar's selection goes with it.
+            let renamed = model.container.outbox.renamedTo
+            switch place {
+            case let .project(id): if let id = renamed(id) { place = .project(id) }
+            case let .label(id): if let id = renamed(id) { place = .label(id) }
+            case let .filter(id): if let id = renamed(id) { place = .filter(id) }
+            default: break
+            }
         }
     }
 
@@ -121,6 +128,18 @@ struct WebLayout: View {
                     }
                 } header: {
                     heading("Labels", add: "New label") { router.open(.newLabel) }
+                }
+                Section {
+                    ForEach(lookups.filters) { filter in
+                        Label {
+                            Text(filter.name).textStyle(.bodyMedium)
+                        } icon: {
+                            Image(systemName: filterSymbol).foregroundStyle(Palette.onSurfaceVariant)
+                        }
+                        .tag(Place.filter(filter.id))
+                    }
+                } header: {
+                    heading("Filters", add: "New filter") { router.open(.newFilter) }
                 }
                 Section {
                     Button { router.open(.archivedProjects) } label: {
@@ -177,7 +196,7 @@ struct WebLayout: View {
                     }
                 }
         case .search:
-            SearchPage { go(to: .project($0)) } onLabel: { go(to: .label($0)) }
+            SearchPage { go(to: place(for: $0)) }
         case .completed:
             CompletedList().navigationBarTitleDisplayMode(.large)
         case .trash:
@@ -186,6 +205,8 @@ struct WebLayout: View {
             ListPage(page: .project(id), showsAddButton: false, onGone: { go(to: .today) }).id(id)
         case let .label(id):
             ListPage(page: .label(id), showsAddButton: false, onGone: { go(to: .today) }).id(id)
+        case let .filter(id):
+            ListPage(page: .filter(id), showsAddButton: false, onGone: { go(to: .today) }).id(id)
         }
     }
 
@@ -197,10 +218,17 @@ struct WebLayout: View {
         return QuickAddTarget()
     }
 
+    /// Off in a project the user can only look at.
+    private var canAdd: Bool {
+        if case let .project(id) = place { return lookups?.project(id)?.access.canEdit != false }
+        return true
+    }
+
     private func place(for page: Page) -> Place {
         switch page {
         case let .project(id): .project(id)
         case let .label(id): .label(id)
+        case let .filter(id): .filter(id)
         case .completed: .completed
         case .trash: .trash
         }

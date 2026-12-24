@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 import Synchronization
 
-/// Writes to projects, sections and labels, which work offline like task writes: the database
+/// Writes to projects, sections, labels and filters, which work offline like task writes: the database
 /// first, then (with a server) the queue. They have no conflict check: the last change to reach
 /// the server wins, as renames and colours rarely clash. A port of Android's ListWrites.kt.
 public final class ListWrites: Sendable {
@@ -51,7 +51,11 @@ public final class ListWrites: Sendable {
         ["name": .string(name), "color": .string(color)]
     }
 
-    /// Sends the projects, sections and labels made on this phone before it was connected, ahead
+    private static func filterBody(_ name: String, _ query: String) -> JSONObject {
+        ["name": .string(name), "query": .string(query)]
+    }
+
+    /// Sends the projects, sections, labels and filters made on this phone before it was connected, ahead
     /// of the tasks in them. Parent projects go before their sub-projects.
     public func upload() async throws {
         try await db.write { db in
@@ -77,6 +81,9 @@ public final class ListWrites: Sendable {
             for section in try db.sections.unsent().stableSorted(by: { $0.order < $1.order }) {
                 try db.changes.add(Self.change(.section, section.id, .create, Self.sectionBody(section.projectId, section.name), "Add the section “\(section.name)”"))
             }
+            for filter in try db.filters.unsent().stableSorted(by: { $0.order < $1.order }) {
+                try db.changes.add(Self.change(.filter, filter.id, .create, Self.filterBody(filter.name, filter.query), "Add the filter “\(filter.name)”"))
+            }
         }
         requestSync()
     }
@@ -91,6 +98,7 @@ public final class ListWrites: Sendable {
             }
             try db.sections.delete(try db.sections.unsent().map(\.id))
             for label in try db.labels.unsent() { try db.labels.delete(label.id) }
+            for filter in try db.filters.unsent() { try db.filters.delete(filter.id) }
         }
     }
 
@@ -239,6 +247,52 @@ public final class ListWrites: Sendable {
             try db.labels.delete(label.id)
         }
     }
+
+    // MARK: Filters
+
+    public func createFilter(name: String, query: String) async throws {
+        let id = newLocalId()
+        try await write(.filter, id, .create, Self.filterBody(name, query), "Add the filter “\(name)”") { db in
+            try db.filters.upsert([FilterEntity(id: id, name: name, query: query, order: keyAfter(try db.filters.all().map(\.order)))])
+        }
+    }
+
+    public func editFilter(_ filter: FilterEntity, name: String, query: String) async throws {
+        var body = JSONObject()
+        if name != filter.name { body["name"] = .string(name) }
+        if query != filter.query { body["query"] = .string(query) }
+        if body.isEmpty { return }
+        try await write(.filter, filter.id, .update, body, "Edit the filter “\(filter.name)”") { db in
+            try db.filters.upsert([filter.with { $0.name = name; $0.query = query }])
+        }
+    }
+
+    public func deleteFilter(_ filter: FilterEntity) async throws {
+        try await write(.filter, filter.id, .delete, JSONObject(), "Delete the filter “\(filter.name)”") { try $0.filters.delete(filter.id) }
+    }
+}
+
+/// When a reminder rings.
+public enum ReminderPick: Hashable, Sendable {
+    /// At a time, in epoch milliseconds.
+    case at(Int64)
+    /// So many minutes before the task's date and time. It moves with them.
+    case before(Int)
+}
+
+extension Database {
+    /// Moves the reminders that keep a distance to [task]'s date, after the date changed, as the
+    /// server does. One whose time has passed stays quiet.
+    func moveReminders(of task: TaskEntity, zone: TimeZone) throws {
+        try reminders.upsert(try reminders.forTask(task.id).compactMap { reminder in
+            guard let offset = reminder.offsetMinutes else { return nil }
+            var moved = reminder
+            let at = reminderTime(dueDate: task.dueDate, dueTime: task.dueTime, offsetMinutes: offset, zone: zone).map { Int64($0.timeIntervalSince1970 * 1000) }
+            moved.remindAt = at ?? reminder.remindAt
+            moved.notified = at == nil || at! <= nowMillis()
+            return moved
+        })
+    }
 }
 
 /// Comments and reminders, written like everything else: the database first, then (with a
@@ -248,11 +302,17 @@ public final class NoteWrites: Sendable {
     private let db: ConatusDatabase
     private let connected: @Sendable () -> Bool
     private let requestSync: @Sendable () -> Void
+    /// The account's time zone, which reminders set before a task's date are counted in.
+    private let zone: @Sendable () -> TimeZone
 
-    public init(db: ConatusDatabase, connected: @escaping @Sendable () -> Bool, requestSync: @escaping @Sendable () -> Void) {
+    public init(
+        db: ConatusDatabase, connected: @escaping @Sendable () -> Bool, requestSync: @escaping @Sendable () -> Void,
+        zone: @escaping @Sendable () -> TimeZone = { .current }
+    ) {
         self.db = db
         self.connected = connected
         self.requestSync = requestSync
+        self.zone = zone
     }
 
     private func write(
@@ -288,7 +348,9 @@ public final class NoteWrites: Sendable {
     }
 
     private static func reminderBody(_ reminder: ReminderEntity) -> JSONObject {
-        ["taskId": .string(reminder.taskId), "remindAt": .string(instantString(millis: reminder.remindAt))]
+        // One or the other: the server works the time out itself for a reminder before the date.
+        reminder.offsetMinutes.map { ["taskId": .string(reminder.taskId), "offsetMinutes": .int($0)] }
+            ?? ["taskId": .string(reminder.taskId), "remindAt": .string(instantString(millis: reminder.remindAt))]
     }
 
     /// A comment on a task, or on a project when [taskId] is nil. [userId] marks it as the user's own.
@@ -327,8 +389,18 @@ public final class NoteWrites: Sendable {
         try await write(.comment, comment.id, .delete, JSONObject(), summary: Self.summary("Delete a comment", comment.taskId, comment.projectId), local: local)
     }
 
-    public func addReminder(taskId: String, at: Int64) async throws {
-        let reminder = ReminderEntity(id: newLocalId(), taskId: taskId, remindAt: at)
+    /// One before the date needs a task that has a date.
+    public func addReminder(taskId: String, _ pick: ReminderPick) async throws {
+        let reminder: ReminderEntity
+        switch pick {
+        case let .at(time):
+            reminder = ReminderEntity(id: newLocalId(), taskId: taskId, remindAt: time)
+        case let .before(minutes):
+            guard let task = try await db.read({ try $0.tasks.get(taskId) }),
+                  let date = reminderTime(dueDate: task.dueDate, dueTime: task.dueTime, offsetMinutes: minutes, zone: zone()) else { return }
+            let at = Int64(date.timeIntervalSince1970 * 1000)
+            reminder = ReminderEntity(id: newLocalId(), taskId: taskId, remindAt: at, notified: at <= nowMillis(), offsetMinutes: minutes)
+        }
         try await write(.reminder, reminder.id, .create, Self.reminderBody(reminder), summary: Self.summary("Add a reminder", taskId, nil)) { db in
             try db.reminders.upsert([reminder])
         }
@@ -363,7 +435,7 @@ public final class NoteWrites: Sendable {
         // Never sent: send it with the new time instead.
         if reminder.id.isLocalId {
             try await deleteReminder(reminder)
-            try await addReminder(taskId: reminder.taskId, at: at)
+            try await addReminder(taskId: reminder.taskId, .at(at))
             return
         }
         try await write(.reminder, reminder.id, .update, ["remindAt": .string(instantString(millis: at))], summary: Self.summary("Snooze a reminder", reminder.taskId, nil)) { db in

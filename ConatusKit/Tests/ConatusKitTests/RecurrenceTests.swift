@@ -157,6 +157,19 @@ import Testing
         }
     }
 
+    @Test func aMonthTooShortForTheDayIsCaughtUpOn() throws {
+        #expect(try nextDate("every year", from: "2028-02-29", today: "2028-02-29", endDate: nil, recurrenceDay: nil) == NextDate(dueDate: "2029-02-28", recurrenceDay: 29))
+        #expect(try nextDate("every year", from: "2029-02-28", today: "2031-12-01", endDate: nil, recurrenceDay: 29) == NextDate(dueDate: "2032-02-29", recurrenceDay: nil))
+        // Counted from the completion, so the earlier day doesn't matter.
+        #expect(try nextDate("every! month", from: "2027-01-31", today: "2027-02-19", endDate: nil, recurrenceDay: 31) == NextDate(dueDate: "2027-03-19", recurrenceDay: nil))
+    }
+
+    @Test func aRepeatStartsOnTheDateGivenOrTheFirstAfterItThatFits() throws {
+        #expect(try firstOccurrenceFrom("every monday", start: "2026-07-17") == "2026-07-20")
+        #expect(try firstOccurrenceFrom("every monday", start: "2026-07-20") == "2026-07-20")
+        #expect(try firstOccurrenceFrom("every 3 days", start: "2026-07-17") == "2026-07-17")
+    }
+
     @Test func thePickersPartsAndTheRulesTurnIntoEachOther() {
         let rules = [
             "every day", "every 3 days", "every week", "every! 2 weeks", "every month", "every 6 months", "every year",

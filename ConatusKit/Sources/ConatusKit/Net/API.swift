@@ -43,15 +43,24 @@ public struct ConatusAPI: Sendable {
         _ method: String, _ path: String, query: [(String, String?)] = [], body: String? = nil,
         idempotencyKey: String? = nil, authorization: String? = nil
     ) async throws -> Data {
+        try await send(method, path, query: query, data: body.map { Data($0.utf8) }, contentType: "application/json", idempotencyKey: idempotencyKey, authorization: authorization)
+    }
+
+    /// The same with a body that isn't text. [timeout] is how long the server may stay silent.
+    @discardableResult
+    private func send(
+        _ method: String, _ path: String, query: [(String, String?)] = [], data body: Data?, contentType: String,
+        timeout: TimeInterval = 30, idempotencyKey: String? = nil, authorization: String? = nil
+    ) async throws -> Data {
         let target = url(path, query: query)
         if target.scheme == "http", let host = target.host, !(await allowsPlainHttp(host: host)) { throw InsecureServerError() }
         var request = URLRequest(url: target)
         request.httpMethod = method
-        request.timeoutInterval = 30
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
-            request.httpBody = Data(body.utf8)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         if let authorization = authorization ?? token().map({ "Bearer \($0)" }) {
@@ -137,6 +146,57 @@ public struct ConatusAPI: Sendable {
 
     public func updateLabel(_ id: String, body: String) async throws { try await send("PATCH", "api/v1/labels/\(id)", body: body) }
     public func deleteLabel(_ id: String) async throws { try await send("DELETE", "api/v1/labels/\(id)") }
+
+    public func filters() async throws -> [FilterDTO] { try await get("api/v1/filters") }
+
+    public func createFilter(idempotencyKey: String?, body: String) async throws -> CreatedDTO {
+        try decode(CreatedDTO.self, try await send("POST", "api/v1/filters", body: body, idempotencyKey: idempotencyKey))
+    }
+
+    public func updateFilter(_ id: String, body: String) async throws { try await send("PATCH", "api/v1/filters/\(id)", body: body) }
+    public func deleteFilter(_ id: String) async throws { try await send("DELETE", "api/v1/filters/\(id)") }
+
+    // Files and members change on the server only, so these need a connection.
+    public func attachments(taskId: String) async throws -> [AttachmentDTO] {
+        try await get("api/v1/attachments", query: [("taskId", taskId)])
+    }
+
+    /// Adds [data] to a task as a file. [filename] has no quotes or line breaks in it (see safeFileName).
+    public func addAttachment(taskId: String, filename: String, contentType: String, data: Data) async throws -> AttachmentDTO {
+        let boundary = "conatus-\(UUID().uuidString)"
+        var body = Data()
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"taskId\"\r\n\r\n\(taskId)\r\n".utf8))
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return try decode(AttachmentDTO.self, try await send("POST", "api/v1/attachments", data: body, contentType: "multipart/form-data; boundary=\(boundary)", timeout: 120))
+    }
+
+    public func attachment(_ id: String) async throws -> Data { try await send("GET", "api/v1/attachments/\(id)") }
+    public func deleteAttachment(_ id: String) async throws { try await send("DELETE", "api/v1/attachments/\(id)") }
+
+    public func members(projectId: String) async throws -> MembersDTO { try await get("api/v1/projects/\(projectId)/collaborators") }
+
+    public func addMember(projectId: String, username: String, role: Role) async throws {
+        let body: JSONObject = ["username": .string(username), "role": .string(role.rawValue)]
+        try await send("POST", "api/v1/projects/\(projectId)/collaborators", body: body.text)
+    }
+
+    public func changeRole(projectId: String, userId: String, role: Role) async throws {
+        let body: JSONObject = ["userId": .string(userId), "role": .string(role.rawValue)]
+        try await send("PATCH", "api/v1/projects/\(projectId)/collaborators", body: body.text)
+    }
+
+    /// Makes one of the project's members its owner.
+    public func handOver(projectId: String, to userId: String) async throws {
+        let body: JSONObject = ["ownerId": .string(userId)]
+        try await send("PATCH", "api/v1/projects/\(projectId)/collaborators", body: body.text)
+    }
+
+    public func removeMember(projectId: String, userId: String) async throws {
+        let body: JSONObject = ["userId": .string(userId)]
+        try await send("DELETE", "api/v1/projects/\(projectId)/collaborators", body: body.text)
+    }
 
     // Comments and reminders can only be listed per task (or project, for comments).
     public func comments(taskId: String? = nil, projectId: String? = nil) async throws -> [CommentDTO] {
