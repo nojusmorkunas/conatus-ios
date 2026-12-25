@@ -164,15 +164,17 @@ struct ListPage: View {
             SectionNameSheet(naming: naming) { save(naming, name: $0) }
         }
         .confirmationDialog(
-            "Delete “\(deletingSection?.name ?? "")”?", isPresented: Binding(get: { deletingSection != nil }, set: { if !$0 { deletingSection = nil } }),
+            "Delete section?", isPresented: Binding(get: { deletingSection != nil }, set: { if !$0 { deletingSection = nil } }),
             titleVisibility: .visible, presenting: deletingSection
         ) { section in
-            Button("Delete", role: .destructive) { Task { try? await model.container.lists.deleteSection(section) } }
-        } message: { _ in
-            Text("Its tasks go to Trash.")
+            Button("Cancel", role: .cancel) {}
+            Button("Delete section", role: .destructive) { Task { try? await model.container.lists.deleteSection(section) } }
+        } message: { section in
+            Text("“\(section.name)” will be deleted and its tasks go to Trash.")
         }
         .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { deleteList() }
+            Button("Cancel", role: .cancel) {}
+            Button(deleteAction, role: .destructive) { deleteList() }
         } message: {
             Text(deleteMessage)
         }
@@ -233,16 +235,21 @@ struct ListPage: View {
         }
     }
 
-    private var deleteTitle: String {
-        if let project = state?.project { return "Delete “\(project.name)”?" }
-        if let label = state?.label { return "Delete the label “\(label.name)”?" }
-        if let filter = state?.filter { return "Delete “\(filter.name)”?" }
-        return "Delete?"
+    /// The verb and noun of the delete dialog. Its title and button both repeat it.
+    private var deleteAction: String {
+        if state?.project != nil { return "Delete project" }
+        if state?.label != nil { return "Delete label" }
+        if state?.filter != nil { return "Delete filter" }
+        return "Delete"
     }
 
+    private var deleteTitle: String { deleteAction + "?" }
+
     private var deleteMessage: String {
-        if projectId != nil { return "Its sections and tasks go to Trash, where they can be restored." }
-        return labelId != nil ? "It comes off every task that has it." : "The tasks it shows stay."
+        if let project = state?.project { return "“\(project.name)” goes to Trash with its sections, tasks and sub-projects. You can restore it from there." }
+        if let label = state?.label { return "“\(label.name)” comes off every task that has it. The tasks stay." }
+        if let filter = state?.filter { return "“\(filter.name)” will be deleted. The tasks it shows stay." }
+        return ""
     }
 
     @ViewBuilder private var menu: some View {

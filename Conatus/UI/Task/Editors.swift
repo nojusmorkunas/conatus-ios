@@ -664,14 +664,22 @@ struct CommentList: View {
             }
         }
         .confirmationDialog(
-            "Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            "Delete comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible, presenting: deleting
         ) { comment in
-            Button("Delete", role: .destructive) { Task { try? await model.container.notes.deleteComment(comment) } }
-        } message: { _ in
-            Text("This can't be undone.")
+            Button("Cancel", role: .cancel) {}
+            Button("Delete comment", role: .destructive) { Task { try? await model.container.notes.deleteComment(comment) } }
+        } message: { comment in
+            Text("“\(commentStart(comment.content))” will be deleted. This can't be undone.")
         }
     }
+}
+
+/// The first words of a comment, for a dialog that has no other name to show.
+private func commentStart(_ text: String) -> String {
+    let words = text.split(whereSeparator: \.isWhitespace)
+    let start = words.prefix(6).joined(separator: " ")
+    return words.count > 6 ? start + "…" : start
 }
 
 /// Edits a comment, with room for more than a line.

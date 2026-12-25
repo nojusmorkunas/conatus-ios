@@ -41,12 +41,13 @@ struct AttachmentList: View {
         }
         .quickLookPreview($opened)
         .confirmationDialog(
-            "Delete “\(deleting?.filename ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            "Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible, presenting: deleting
         ) { file in
-            Button("Delete", role: .destructive) { delete(file) }
-        } message: { _ in
-            Text("This can't be undone.")
+            Button("Cancel", role: .cancel) {}
+            Button("Delete file", role: .destructive) { delete(file) }
+        } message: { file in
+            Text("This will permanently delete “\(file.filename)”. This can't be undone.")
         }
     }
 

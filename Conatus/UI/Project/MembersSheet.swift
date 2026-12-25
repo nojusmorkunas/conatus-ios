@@ -62,6 +62,7 @@ struct MembersSheet: View {
             "Make \(handingOver?.username ?? "") the owner?", isPresented: Binding(get: { handingOver != nil }, set: { if !$0 { handingOver = nil } }),
             titleVisibility: .visible, presenting: handingOver
         ) { member in
+            Button("Cancel", role: .cancel) {}
             Button("Make owner") { change { try await $0.handOver(projectId: projectId, to: member.id) } }
         } message: { _ in
             Text("You stay on the project, but only they can share or delete it.")
@@ -71,17 +72,20 @@ struct MembersSheet: View {
             titleVisibility: .visible, presenting: removing
         ) { member in
             let leaving = member.id == model.userId
-            Button(leaving ? "Leave" : "Remove", role: .destructive) {
+            Button("Cancel", role: .cancel) {}
+            Button(leaving ? "Leave project" : "Remove member", role: .destructive) {
                 if leaving { leave(member) } else { change { try await $0.removeMember(projectId: projectId, userId: member.id) } }
             }
         } message: { member in
-            Text(member.id == model.userId ? "You lose its tasks until someone adds you again." : "They lose “\(project?.name ?? "")” and its tasks.")
+            Text(member.id == model.userId
+                ? "You lose “\(project?.name ?? "")” and its tasks until someone adds you again."
+                : "\(member.username) loses “\(project?.name ?? "")” and its tasks.")
         }
     }
 
     private var removalTitle: String {
         guard let removing else { return "" }
-        return removing.id == model.userId ? "Leave “\(project?.name ?? "")”?" : "Remove \(removing.username)?"
+        return removing.id == model.userId ? "Leave project?" : "Remove member?"
     }
 
     private func memberRow(_ member: Member, manage: Bool) -> some View {
