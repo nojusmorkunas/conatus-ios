@@ -83,13 +83,14 @@ struct TaskDetailView: View {
                 QuickAddSheet(target: QuickAddTarget(projectId: task.projectId, sectionId: task.sectionId, parentId: task.id))
             }
         }
-        .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
+        .confirmationDialog("Delete task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete task", role: .destructive) {
                 TaskActions(model).delete(id)
                 leave()
             }
         } message: {
-            Text("It goes to Trash with its sub-tasks, where it can be restored.")
+            Text("“\(detail?.task.content ?? "")” goes to Trash with its sub-tasks. You can restore it from there.")
         }
         .onChange(of: focus) { old, _ in
             if old == .title { saveTitle() }

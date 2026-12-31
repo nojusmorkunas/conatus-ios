@@ -33,6 +33,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .confirmationDialog("Sign out?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+                Button("Cancel", role: .cancel) {}
                 Button("Sign out", role: .destructive) { performSignOut() }
             } message: {
                 Text(signOutMessage)
@@ -311,6 +312,7 @@ private struct AccountDetailView: View {
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Sign out?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Cancel", role: .cancel) {}
             Button("Sign out", role: .destructive, action: onSignOut)
         } message: {
             Text(signOutMessage)

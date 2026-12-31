@@ -210,7 +210,7 @@ struct UnsentAlert: ViewModifier {
                     try? await model.container.notes.upload()
                 }
             }
-            Button("Remove them", role: .destructive) {
+            Button("Remove from this device", role: .destructive) {
                 Task {
                     try? await model.container.lists.dropUnsent()
                     try? await model.container.writes.dropUnsent()
